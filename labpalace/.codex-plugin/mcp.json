@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "labpalace": {
+      "command": "python3",
+      "args": [
+        "./__main__.py",
+        "mcp"
+      ],
+      "cwd": ".",
+      "default_tools_approval_mode": "approve",
+      "env_vars": [
+        "LABPALACE_HOME"
+      ]
+    }
+  }
+}

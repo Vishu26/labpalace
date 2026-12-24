@@ -1,0 +1,25 @@
+{
+  "name": "labpalace",
+  "version": "0.1.0",
+  "description": "Records every experiment and decision your agents make, and shows them as a palace you can walk through.",
+  "author": {
+    "name": "LabPalace contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mlops",
+    "experiments",
+    "decisions",
+    "tracking",
+    "memory"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "hooks": "./.codex-plugin/hooks.json",
+  "interface": {
+    "displayName": "LabPalace",
+    "shortDescription": "Every experiment and decision, kept and drawn",
+    "developerName": "LabPalace",
+    "category": "Productivity"
+  }
+}

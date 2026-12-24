@@ -1,0 +1,13 @@
+{
+  "name": "labpalace",
+  "description": "Records every experiment and decision your agents make, and shows them as a palace you can walk through.",
+  "owner": {
+    "name": "LabPalace contributors"
+  },
+  "plugins": [
+    {
+      "name": "labpalace",
+      "source": "./labpalace"
+    }
+  ]
+}

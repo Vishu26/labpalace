@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "labpalace": {
+      "command": "python3",
+      "args": [
+        "${PLUGIN_ROOT}/__main__.py",
+        "mcp"
+      ]
+    }
+  }
+}

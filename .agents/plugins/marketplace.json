@@ -1,0 +1,20 @@
+{
+  "name": "labpalace",
+  "interface": {
+    "displayName": "LabPalace"
+  },
+  "plugins": [
+    {
+      "name": "labpalace",
+      "source": {
+        "source": "local",
+        "path": "./labpalace"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

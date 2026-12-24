@@ -1,0 +1,16 @@
+{
+  "name": "labpalace",
+  "version": "0.1.0",
+  "description": "Records every experiment and decision your agents make, and shows them as a palace you can walk through.",
+  "author": {
+    "name": "LabPalace contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mlops",
+    "experiments",
+    "decisions",
+    "tracking",
+    "memory"
+  ]
+}
