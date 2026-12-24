@@ -1,6 +1,7 @@
 // Charts. Colour always means the agent, here as everywhere else on the site; runs are told apart by name, on hover and in the table.
 import { html, useRef, useState } from './vendor/preact-htm.js';
-import { Mark, lowerWins, nice, num, useSize } from './parts.js';
+import { AGENTS, Mark, bestOf, lowerWins, nice, num, useSize, when } from './parts.js';
+import { write } from './dates.js';
 
 export function useWidth(ref) {
   const [width, set] = useState(0);
@@ -20,6 +21,9 @@ function ticks(low, high, about) {
 // Round numbers along an axis, all written the same way: 0.5, 1, 1.5.
 const mark = (v) => (v && Math.abs(v) < 0.001 ? Number(v.toPrecision(3)).toExponential() : v.toLocaleString(undefined, { maximumFractionDigits: 6 }));
 
+// Room on the left for the numbers there.
+const margin = (levels, type) => Math.max(type * 3.2, Math.max(...levels.map((v) => mark(v).length)) * type * 0.62 + 14);
+
 export const Spark = ({ points, agent, width = 120, height = 56 }) => {
   if (!points || points.length < 2) return null;
   const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]), [a, b, c, d] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -28,14 +32,13 @@ export const Spark = ({ points, agent, width = 120, height = 56 }) => {
 };
 
 // One metric, many runs. `lit` is the run being looked at, shared with the table beside it.
-export function Curves({ series, metric, lit, onLight, best, height = 340 }) {
+export function Curves({ series, metric, lit, onLight, best, height = 340, type = 13 }) {
   const ref = useRef(), width = useWidth(ref), [at, setAt] = useState(null);
   const finished = series.filter((s) => !s.failed), wide = width > 560, named = wide && series.length > 1, clip = `plot-${metric.replace(/\W/g, '-')}`;
   const all = (finished.length ? finished : series).flatMap((s) => s.points); // a run that blew up must not flatten the rest
   if (!all.length) return html`<div ref=${ref} />`; // keeps its place, and its width, for when numbers arrive
-  const top = 14, bottom = 30, left = 48, right = named ? 172 : 16;
   const [a, b, c, d] = [Math.min(...all.map((p) => p[0])), Math.max(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[1]))];
-  const pad = (d - c) * 0.05 || 0.5, x = (v) => left + ((v - a) / (b - a || 1)) * (width - left - right), y = (v) => height - bottom - ((v - c + pad) / (d - c + 2 * pad)) * (height - top - bottom);
+  const pad = (d - c) * 0.05 || 0.5, levels = ticks(c - pad, d + pad, 5), top = 14, bottom = type * 2.4, left = margin(levels, type), right = named ? 172 : 16, x = (v) => left + ((v - a) / (b - a || 1)) * (width - left - right), y = (v) => height - bottom - ((v - c + pad) / (d - c + 2 * pad)) * (height - top - bottom);
   const marked = series.find((s) => s.id === (lit || best)), end = marked && marked.points[marked.points.length - 1];
 
   const move = (e) => {
@@ -47,8 +50,8 @@ export function Curves({ series, metric, lit, onLight, best, height = 340 }) {
     setAt({ step: near.point[0], rows: [near, ...others.slice(0, 6)], more: others.length - 6 });
   };
   return html`<div class="chart" style=${{ minHeight: `${height}px` }} ref=${ref} onPointerMove=${move} onPointerLeave=${() => { setAt(null); onLight && onLight(null); }}>
-    ${width > 0 && html`<svg width=${width} height=${height} role="img" aria-label="${nice(metric)} by step for ${series.length} experiments. The table below has the same numbers.">
-      ${ticks(c - pad, d + pad, 5).map((v) => html`<g class="grid"><path d="M${left} ${y(v)}H${width - right}" /><text x=${left - 8} y=${y(v) + 4} text-anchor="end">${mark(v)}</text></g>`)}
+    ${width > 0 && html`<svg width=${width} height=${height} style=${{ '--type': `${type}px` }} role="img" aria-label="${nice(metric)} by step for ${series.length} experiments. The table below has the same numbers.">
+      ${levels.map((v) => html`<g class="grid"><path d="M${left} ${y(v)}H${width - right}" /><text x=${left - 8} y=${y(v) + type * 0.33} text-anchor="end">${mark(v)}</text></g>`)}
       <clipPath id=${clip}><rect x=${left} y=${top} width=${width - left - right + 1} height=${height - top - bottom} /></clipPath><text class="tick" x=${left - 8} y=${height - 9} text-anchor="end">step</text>
       ${ticks(a, b, wide ? 7 : 4).map((v) => html`<text class="tick" x=${x(v)} y=${height - 9} text-anchor="middle">${mark(v)}</text>`)}
       ${at && html`<path class="cross" d="M${x(at.step)} ${top}V${height - bottom}" />`}
@@ -86,4 +89,22 @@ export function Paths({ runs, keys, metric, lit, onLight }) {
     ${axes.map((key, i) => html`<g class="axis"><path d="M${x(i)} ${top}V${height - bottom}" /><text class="label" x=${x(i)} y=${18} text-anchor=${i === 0 ? 'start' : i === axes.length - 1 ? 'end' : 'middle'} dx=${i === 0 ? -left + 4 : i === axes.length - 1 ? right - 4 : 0}>${nice(key)}</text>
       ${scales[i].marks.map(([v, text]) => html`<text class="tick" x=${x(i) + 7} y=${y(i, v) + 4}>${text}</text>`)}</g>`)}
   </svg>`}</div>`;
+}
+
+// How far a project has come: a dot for each experiment on the day it ran, and a line for the best result so far.
+export function Progress({ runs, metric, height = 260, bare, go }) {
+  const ref = useRef(), width = useWidth(ref), [at, setAt] = useState(null), low = lowerWins(metric);
+  const dots = runs.filter((r) => bestOf([r], metric)).sort((p, q) => p.ts - q.ts), values = dots.map((r) => r.metrics[metric]), end = Date.now() / 1000;
+  if (!dots.length) return html`<div ref=${ref} />`;
+  const a = dots[0].ts, c = Math.min(...values), d = Math.max(...values), pad = (d - c) * 0.08 || 0.5, levels = ticks(c - pad, d + pad, 4), [top, bottom, left, right] = bare ? [6, 6, 4, 4] : [12, 31, margin(levels, 13), 18];
+  const x = (t) => left + ((t - a) / (end - a || 1)) * (width - left - right), y = (v) => height - bottom - ((v - c + pad) / (d - c + 2 * pad)) * (height - top - bottom);
+  let best = null, path = '';
+  const steps = new Set();
+  dots.forEach((r) => { const v = r.metrics[metric]; if (best == null || (low ? v < best : v > best)) { path += best == null ? `M${x(r.ts)} ${y(v)}` : `H${x(r.ts)}V${y(v)}`; best = v; steps.add(r.id); } });
+  const marks = Math.max(2, Math.floor((width - left - right) / 130)), move = (e) => { const box = ref.current.getBoundingClientRect(), far = (r) => Math.hypot(x(r.ts) - e.clientX + box.left, y(r.metrics[metric]) - e.clientY + box.top), near = dots.reduce((m, r) => (far(r) < far(m) ? r : m)); setAt(far(near) < 40 ? near : null); };
+  return html`<div class="chart ${bare ? 'bare' : ''} ${at ? 'on-dot' : ''}" style=${{ minHeight: `${height}px` }} ref=${ref} onPointerMove=${bare ? null : move} onPointerLeave=${() => setAt(null)} onClick=${() => at && go && go(`/run/${at.id}`)}>${width > 0 && html`<svg width=${width} height=${height} role="img" aria-label="Best ${nice(metric)} so far: ${num(best)}, after ${dots.length} experiments">
+      ${!bare && levels.map((v) => html`<g class="grid"><path d="M${left} ${y(v)}H${width - right}" /><text x=${left - 10} y=${y(v) + 4} text-anchor="end">${mark(v)}</text></g>`)}
+      ${!bare && Array.from({ length: marks + 1 }, (_, i) => { const t = a + ((end - a) * i) / marks; return html`<text class="tick" x=${x(t)} y=${height - 8} text-anchor=${i ? (i === marks ? 'end' : 'middle') : 'start'}>${i === marks ? 'Today' : write('short', t)}</text>`; })}
+      <path class="so-far" d=${`${path}H${width - right}`} />${dots.map((r) => html`<circle key=${r.id} class="try ${r.agent || 'script'} ${steps.has(r.id) ? 'step' : ''}" cx=${x(r.ts)} cy=${y(r.metrics[metric])} r=${bare ? 2.6 : at === r ? 6.5 : 4.5} />`)}</svg>`}
+    ${at && html`<div class="tip ${x(at.ts) > width / 2 ? 'before' : ''}" style=${{ left: `${x(at.ts)}px`, top: `${Math.min(y(at.metrics[metric]), height - 90)}px` }}><strong>${at.name}</strong><span><b>${num(at.metrics[metric])}</b> ${nice(metric)}${steps.has(at.id) ? ', a new best' : ''}</span><span class="by"><${Mark} agent=${at.agent || 'script'} />${AGENTS[at.agent] || AGENTS.script}, ${when(at.ts)}</span></div>`}</div>`;
 }

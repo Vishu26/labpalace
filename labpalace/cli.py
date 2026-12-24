@@ -21,14 +21,14 @@ def main(argv=None) -> int:
             sub.add_argument(*flags, **settings)
 
     site = [(["--port"], {"type": int, "default": 4177}), (["--no-browser"], {"action": "store_true", "help": "print the link instead of opening it"})]
-    command("open", "read new sessions and open the palace (the default)", *site)
-    command("demo", "look around a palace filled with sample data", *site)
+    command("open", "read new sessions and open your timeline (the default)", *site)
+    command("demo", "look around a timeline filled with sample data", *site)
     command("mine", "read new sessions without opening anything", (["--agent"], {"choices": ["claude", "chatgpt", "gemini"]}),
             (["--path"], {"help": "read one transcript"}), (["--after"], {"type": float, "default": 0, "help": argparse.SUPPRESS}))
     command("connect", "set up live capture and logging in your agents", (["agent"], {"nargs": "*", "metavar": "agent", "help": "claude, chatgpt or gemini; all that are installed if left out"}),
             (["--dry-run"], {"action": "store_true", "help": "show what would change, and change nothing"}), (["--remove"], {"action": "store_true", "help": "undo it"}))
     command("recall", "search past decisions and experiments", (["query"], {"nargs": "+"}), (["--wing"], {"help": "limit to one project"}))
-    command("merge", "bring in a palace.db copied from another machine", (["file"], {}))
+    command("merge", "bring in what another machine recorded (a copy of its palace.db)", (["file"], {}))
     command("mcp", "run the MCP server (agents start this)")
     command("hook", "handle an agent's hook (agents start this)", (["agent"], {"choices": ["claude", "chatgpt", "gemini"]}))
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -55,7 +55,7 @@ def main(argv=None) -> int:
         return 0
     if args.command == "recall":
         from .mcp import recall
-        print("\n\n".join(recall(store.connect(), " ".join(args.query), args.wing)) or "Nothing in the palace matches that.")
+        print("\n\n".join(recall(store.connect(), " ".join(args.query), args.wing)) or "Nothing recorded matches that.")
         return 0
     if args.command == "merge":
         if not os.path.isfile(args.file):
@@ -92,7 +92,7 @@ def _open(port, quiet, follow=True) -> int:
     if follow:
         _mine(say=True)
     server, link = serve(port, follow)
-    print(f"  Your palace is open at {link}\n  Press Ctrl+C to close it.", flush=True)
+    print(f"  Your timeline is open at {link}\n  Press Ctrl+C to close it.", flush=True)
     if not quiet:
         webbrowser.open(link)
     try:

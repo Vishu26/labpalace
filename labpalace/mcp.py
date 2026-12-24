@@ -135,7 +135,7 @@ class Server:
 
     def recall(self, query, wing=None, limit=8):
         found = recall(self.db, query, wing, int(limit or 8))
-        return "\n\n".join(found) if found else "Nothing in the palace matches that yet."
+        return "\n\n".join(found) if found else "Nothing recorded matches that yet."
 
     # -- protocol --
 

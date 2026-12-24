@@ -1,6 +1,6 @@
 {
   "name": "labpalace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MLOps for your AI agents. Every experiment and decision Claude, ChatGPT and Gemini make, logged on a timeline you can explore and present.",
   "author": {
     "name": "LabPalace contributors"

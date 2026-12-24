@@ -4,7 +4,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/timeline-dark.png">
-  <img src="docs/timeline.png" alt="A timeline drawn as hills at sunset. Each ridge is a project, and a small white palace stands wherever an agent worked on it. The dates run along the bottom.">
+  <img src="docs/timeline.png" alt="A timeline drawn as a view into space. Each project is an orbit, and each session is a planet on it, with a ring where a decision was made and a moon for each experiment. The dates run along the bottom.">
 </picture>
 
 It all stays on your computer, in one SQLite file. There is no account, and nothing to install besides Python 3.9 or newer.
@@ -34,24 +34,29 @@ Chats on the claude.ai, chatgpt.com and gemini.google.com websites leave no tran
 
 ## Explore the timeline
 
-Time runs from left to right. Each ridge of hills is a project, and a palace stands on it wherever an agent worked. The shape and colour of its window say which agent it was. The stronger the colour, the more was decided there, and a balcony means experiments were run.
+Time runs from left to right. Each orbit is a project, and each planet on it is one session. Its colour and pattern say which agent it was, and the more was done, the larger it is. A ring means a decision was made, and each moon is an experiment.
 
 - **Click a date** to zoom in to that month, week, day or hour. Your browser's Back button zooms out again.
-- **Click a palace** to walk up to that session, then its title to open the full record.
+- **Click a planet** to fly to that session, then its title to open the full record.
 - **Zoom** with the + and − buttons or keys, by pinching, or with Command or Ctrl and the scroll wheel. Drag to move.
-- **Hide projects** under *Projects*. Below the hills is the same stretch of time in words.
+- **Hide projects** under *Projects*.
+- **Light or dark**: the button at the top right. Until you press it, the site follows your computer.
 
-Up close, the walls open. An open door is what was chosen, and the shut doors beside it are what was turned down. A framed curve is an experiment, and each floor tile is one tool call.
+Up close, a planet opens into the path of its session: what you asked, each experiment with its curve, and each decision with what was turned down. The small ticks are tool calls.
 
-![One day up close: a hall with an open door for each decision, shut doors for the rejected options, and a framed curve for each experiment.](docs/day.png)
+![One day up close: the path of a session, with what was asked, a card with a curve for each experiment, and each decision with the options that were turned down.](docs/day.png)
+
+Below the timeline, the same stretch of time is told in words.
 
 ## Show it in a meeting
 
 Open a day or a week and press **Present**. There are no slides to make.
 
-![An update on one project: its best result against the one before, each experiment as a dot on one scale, and the decision with what was turned down and why.](docs/update.png)
+![The first page of a weekly update: how many projects, sessions, experiments and decisions there were, and a table with the best result, the change and the main decision of each project.](docs/update.png)
 
-It opens with one line for each project: its best result and its main decision. Then each project gets a screen of its own, and the last screen lists what is still running, what failed or diverged, and which decisions turned out mixed.
+It reads like a report. The first page has the key figures and a summary of every project. Then each project gets a page with its results and its decisions, each with the reason and the alternatives. The last page lists the open items: what is still running, what failed or diverged, and which decisions turned out mixed.
+
+![The page of one project: its best result against the one before, each experiment as a dot on one scale, and its decisions with the reason and the alternatives.](docs/results.png)
 
 - **Next**: click, Space or →. **Back**: ←. **Full screen**: F. **End**: Esc.
 - **Leave something out**: point at it and press *Leave out*, or hide the whole project under *Projects*. It stays out until you put it back.
@@ -84,7 +89,7 @@ run.decide("Unfreeze the encoder?", "Keep it frozen", over=["Unfreeze 2 blocks"]
 run.finish("Held: 0.6 points lower, a third of the cost")
 ```
 
-When an agent runs the script, the experiment joins that session by itself. When you run it, it gets a round window of its own. For a decision that belongs to no experiment, call `lab.decide(...)` with the same arguments.
+When an agent runs the script, the experiment joins that session by itself. When you run it, it gets a planet of its own, drawn as a grey outline. For a decision that belongs to no experiment, call `lab.decide(...)` with the same arguments.
 
 ![Experiments in one project: their curves, how settings led to results, and a table to sort.](docs/compare.png)
 
@@ -97,7 +102,7 @@ When an agent runs the script, the experiment joins that session by itself. When
 | `labpalace connect` | Set up live recording in your agents |
 | `labpalace mine` | Read new sessions without opening anything |
 | `labpalace recall "learning rate"` | Search past decisions and experiments from the terminal |
-| `labpalace merge other.db` | Bring in a palace from another machine, such as a training server |
+| `labpalace merge other.db` | Bring in what another machine recorded, such as a training server (its `~/.labpalace/palace.db`) |
 
 ## Your data
 
@@ -128,6 +133,6 @@ The `labpalace/` folder is both the Python package and the plugin, so there is o
 
 ## Credits
 
-The idea of keeping memories in a palace of wings and rooms comes from [MemPalace](https://github.com/MemPalace/mempalace). The site uses [Preact](https://preactjs.com), [htm](https://github.com/developit/htm), and the Kalnia, Commissioner and Bodoni Moda typefaces, all included with their licences.
+The idea of keeping memories in a palace of wings and rooms comes from [MemPalace](https://github.com/MemPalace/mempalace). The site uses [Preact](https://preactjs.com), [htm](https://github.com/developit/htm), and the [Geist](https://vercel.com/font) typefaces, all included with their licences.
 
 MIT licensed.

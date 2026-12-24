@@ -313,7 +313,7 @@ class Site(Palace):
         self.assertIn("HttpOnly; SameSite=Strict", headers["Set-Cookie"])
 
     def test_pages_and_files(self):
-        for path, kind in (("/", "text/html"), ("/room/c1", "text/html"), ("/present", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts/kalnia.woff2", "font/woff2")):
+        for path, kind in (("/", "text/html"), ("/room/c1", "text/html"), ("/present", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts/geist.woff2", "font/woff2")):
             status, headers, body = self.ask(path, **self.cookie)
             self.assertEqual((status, headers["Content-Type"].split(";")[0], bool(body)), (200, kind, True), path)
             self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
@@ -444,7 +444,7 @@ class Commands(Palace):
         for args in (["--no-browser", "--port", "4395"], ["open", "--port", "4395", "--no-browser"], ["demo", "--no-browser", "--port", "4395"]):
             with self.subTest(args), subprocess.Popen([sys.executable, MAIN, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as site:
                 try:
-                    self.assertRegex(site.stdout.readline(), r"Your palace is open at http://127\.0\.0\.1:\d+/\?key=")
+                    self.assertRegex(site.stdout.readline(), r"Your timeline is open at http://127\.0\.0\.1:\d+/\?key=")
                 finally:
                     site.terminate()
 
@@ -455,7 +455,7 @@ class Commands(Palace):
         run = lambda *args: subprocess.run([sys.executable, MAIN, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20).stdout
         self.assertIn("0 sessions, 1 decision and 0 experiments", run("merge", str(self.user / "server.db")))
         self.assertIn("Chose: Cosine decay", run("recall", "cosine"))
-        self.assertIn("Nothing in the palace", run("recall", "nonsense"))
+        self.assertIn("Nothing recorded matches", run("recall", "nonsense"))
 
 
 class Manifests(unittest.TestCase):

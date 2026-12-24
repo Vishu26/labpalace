@@ -1,31 +1,38 @@
-// Small pieces every page shares: window shapes, the door strip, text, dates, and fetching.
+// Small pieces every page shares: the planets that stand for agents, the fork that stands for a decision, text, dates, and fetching.
 import { html, useEffect, useLayoutEffect, useState } from './vendor/preact-htm.js';
 import { onDay, write } from './dates.js';
 
 export const AGENTS = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', script: 'Scripts' };
 
-// Each agent has its own window. The shape says who it was without relying on colour.
-export const ARCH = {
-  claude: (x, y, w, h) => `M${x} ${y + h}V${y + w / 2}A${w / 2} ${w / 2} 0 0 1 ${x + w} ${y + w / 2}V${y + h}Z`,
-  chatgpt: (x, y, w, h) => `M${x} ${y + h}V${y + w * 0.6}C${x} ${y + w * 0.26} ${x + w * 0.4} ${y + w * 0.24} ${x + w / 2} ${y - w * 0.1}C${x + w * 0.6} ${y + w * 0.24} ${x + w} ${y + w * 0.26} ${x + w} ${y + w * 0.6}V${y + h}Z`,
-  gemini: (x, y, w, h) => `M${x} ${y + h}V${y + w * 0.3}L${x + w * 0.3} ${y}H${x + w * 0.7}L${x + w} ${y + w * 0.3}V${y + h}Z`,
-  script: (x, y, w, h) => `M${x} ${y + h / 2}a${w / 2} ${w / 2} 0 1 0 ${w} 0a${w / 2} ${w / 2} 0 1 0 ${-w} 0Z`,
+// Each agent has its own planet. The pattern says who it was without relying on colour: plain, banded, half in shadow, or only an outline.
+const slab = (r, from, to) => { const [a, b] = [from, to].map((y) => Math.sqrt(Math.max(0, 1 - y * y)) * r); return `M${-a} ${from * r}H${a}A${r} ${r} 0 0 1 ${b} ${to * r}H${-b}A${r} ${r} 0 0 1 ${-a} ${from * r}Z`; };
+export const globe = (agent, r) => ({
+  claude: html`<circle class="globe" r=${r} />`,
+  chatgpt: html`<circle class="globe faint" r=${r} /><path class="globe" d=${slab(r, -1, -0.36) + slab(r, -0.14, 0.24) + slab(r, 0.46, 1)} />`,
+  gemini: html`<circle class="globe faint" r=${r} /><path class="globe" d="M0 ${-r}A${r} ${r} 0 0 0 0 ${r}A${r * 0.42} ${r} 0 0 0 0 ${-r}Z" />`,
+}[agent] || html`<circle class="globe hollow" r=${r * 0.84} stroke-width=${r * 0.32} />`);
+
+export const Mark = ({ agent, size = 14 }) => html`<svg class="mark ${agent}" width=${size} height=${size} viewBox="-8 -8 16 16" aria-hidden="true">${globe(agent, 7.5)}</svg>`;
+export const By = ({ agent }) => html`<span class="by"><${Mark} agent=${agent} />${AGENTS[agent] || agent}</span>`;
+
+// A decision is a change of course: a solid line for the way that was taken, dashed ones for those that were not.
+export const Fork = ({ agent, others = 0, size = 40 }) => {
+  const n = Math.min(others, 4), low = [[], [27], [21, 31], [18, 25, 32], [16, 22, 28, 34]][n];
+  return html`<svg class="fork ${agent}" width=${size * 1.1} height=${size * 0.9} viewBox="0 0 44 36" aria-hidden="true">
+    ${low.map((y) => html`<path class="left" d="M12 18C21 18 21 ${y} 31 ${y}H34" /><circle class="left" cx="37" cy=${y} r="1.8" />`)}
+    <path class="taken" d="M1 18H12C21 18 21 7 31 7H34" /><circle class="turn-at" cx="12" cy="18" r="2.6" /><circle class="taken-to" cx="38" cy="7" r="4.6" /></svg>`;
 };
-export const arch = (agent, ...box) => (ARCH[agent] || ARCH.script)(...box);
 
-export const Mark = ({ agent, size = 18 }) => html`
-  <svg class="mark ${agent}" width=${size * 0.72} height=${size} viewBox="0 -1 13 19" aria-hidden="true"><path d=${arch(agent, 0.5, 1, 12, 16)} /></svg>`;
-
-export const By = ({ agent }) => html`<span class="by"><${Mark} agent=${agent} size="15" />${AGENTS[agent] || agent}</span>`;
-
-// The motif of the whole site: the door that was taken stands open, the ones turned down stay shut.
-export const Doors = ({ agent, shut = 0, size = 40 }) => {
-  const n = Math.min(shut, 4), w = 22, step = 17;
-  return html`<svg class="doors ${agent}" width=${((w + 4 + n * step) * size) / 40} height=${size} viewBox="0 -2 ${w + 4 + n * step} 40" aria-hidden="true">
-    ${Array.from({ length: n }, (_, i) => html`<path class="shut" d=${arch('claude', w + 5 + i * step, 11, 13, 26)} />`)}
-    <path class="frame" d=${arch('claude', 1, 1, w, 36)} /><path class="open" d=${arch('claude', 4, 4.5, w - 6, 32.5)} />
-    <path class="leaf" d="M${w - 2} 13L${w - 7.5} 16.5V38L${w - 2} 37Z" /></svg>`;
-};
+// Light or dark, as the computer is set, until someone picks the other one here.
+const KEEP = 'labpalace', choices = () => { try { return JSON.parse(localStorage.getItem(KEEP) || '{}'); } catch { return {}; } };
+export const choice = (name) => choices()[name];
+export const choose = (name, value) => { try { localStorage.setItem(KEEP, JSON.stringify({ ...choices(), [name]: value })); } catch { /* private window: it lasts until the page closes */ } };
+export function Theme() {
+  const system = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', root = document.documentElement, [now, set] = useState(root.dataset.theme || system), next = now === 'dark' ? 'light' : 'dark';
+  const turn = () => { if (next === system) delete root.dataset.theme; else root.dataset.theme = next; choose('theme', next === system ? undefined : next); set(next); };
+  return html`<button type="button" class="icon theme" aria-label="Switch to ${next} colours" title="Switch to ${next} colours" onClick=${turn}><svg width="16" height="16" viewBox="0 0 16 16">${now === 'dark'
+    ? html`<path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1Z" />` : html`<circle cx="8" cy="8" r="3" /><path d="M8 1v1.4M8 13.6V15M1 8h1.4M13.6 8H15M3 3l1 1M12 12l1 1M13 3l-1 1M4 12l-1 1" />`}</svg></button>`;
+}
 
 const kept = new Map(); // recent answers, so going back to a page shows it at once
 
@@ -74,9 +81,17 @@ export const num = (v) => {
   const a = Math.abs(v);
   return a >= 1000 ? Math.round(v).toLocaleString() : a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : String(a >= 0.0001 ? Number(v.toPrecision(3)) : Number(v.toPrecision(3)).toExponential());
 };
-export const nice = (key) => String(key).replace(/_/g, ' ');
+// Names of metrics as people write them: "val_miou" is "val mIoU", and "Validation mIoU" in a report.
+const CASED = { miou: 'mIoU', iou: 'IoU', cmap: 'cmAP' }, LETTERS = /\b(rmse|mae|mse|s?mape|wape|f1|auc|auroc|auprc|bleu|rouge|wer|cer|fid|psnr|ssim|nll|ece|mrr|ndcg|r2)\b/gi, WHOLE = { val: 'validation', acc: 'accuracy', avg: 'average' };
+export const nice = (key) => String(key).replace(/_/g, ' ').replace(LETTERS, (w) => w.toUpperCase()).replace(/\b(m?iou|cmap)\b/gi, (w) => CASED[w.toLowerCase()]);
+export const formal = (key) => { const text = nice(key).replace(/\b(val|acc|avg)\b/g, (w) => WHOLE[w]); return /^[a-z]+\b/.test(text) ? text[0].toUpperCase() + text.slice(1) : text; };
 export const diverged = (v) => /^[+-]?(nan|inf(inity)?)$/i.test(v); // such a result is stored as a word, as JSON has no number for it
 export const lowerWins = (key) => /loss|err|rmse|mae|mse|mape|wape|nll|perplex|ppl|\bwer\b|\bcer\b|fid|latency|brier|ece|failed/i.test(key || '');
+// The best experiment by a metric. One that failed, or whose result became "nan", is never the best.
+export const bestOf = (runs, metric) => {
+  const scored = runs.filter((r) => r.status !== 'failed' && r.metrics && typeof r.metrics[metric] === 'number'), low = lowerWins(metric);
+  return scored.length ? scored.reduce((m, r) => ((low ? r.metrics[metric] < m.metrics[metric] : r.metrics[metric] > m.metrics[metric]) ? r : m)) : null;
+};
 
 // Agents write in Markdown. Draw the common parts as elements; everything stays text, so nothing in a transcript can run.
 export const inline = (text) => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\))/).map((part) =>
@@ -107,21 +122,23 @@ export const When = ({ ts }) => ts && html`<a class="on" href=${onDay(ts)}><time
 // Where a decision came from, when the agent did not log it itself.
 const ORIGIN = { asked: 'picked by you', plan: 'from a plan', noticed: 'noticed in what it said' };
 
-// `place` says how much of where it happened to show: true, 'agent' (on the project's page), 'day' (under its session and date) or false (in the room itself).
+export const others = (list) => { const all = (list || []).map(plain); return all.join(all.some((o) => /\s/.test(o)) ? '; ' : ', '); }; // phrases may have commas of their own
+
+// `place` says how much of where it happened to show: true, 'agent' (on the project's page), 'day' (under its session and date) or false (in the session itself).
 export const Decision = ({ d, place = true, onOutcome }) => {
   const over = d.alternatives || [], agent = d.agent || (d.decider === 'you' ? 'script' : d.decider);
   return html`<article class="decision ${d.outcome || ''}" id=${d.id}>
-    <${Doors} agent=${agent} shut=${over.length} />
-    <div>
+    <${Fork} agent=${agent} others=${over.length} />
+    <div class="said-so">
       ${d.question && html`<p class="question">${d.question}</p>`}
       <h3>${place && d.room ? html`<a href="/room/${encodeURIComponent(d.room)}#${d.id}">${inline(d.chosen)}</a>` : inline(d.chosen)}</h3>
-      ${over.length > 0 && html`<p class="over"><span>over</span> ${over.map((a, i) => html`${i > 0 && ', '}<s>${plain(a)}</s>`)}</p>`}
       ${d.why && html`<p class="why">${inline(d.why)}</p>`}
-      <p class="meta">${place === true && html`<a href="/wing/${encodeURIComponent(d.wing)}">${d.wing}</a>`}${(place === true || place === 'agent') && html`<${By} agent=${agent} />`}${place === 'day' ? html`<time>${write('time', d.ts)}</time>` : html`<${When} ts=${d.ts} />`}${ORIGIN[d.origin] && html`<span>${ORIGIN[d.origin]}</span>`}
-        ${onOutcome && html`<label>Outcome <select id="outcome-${d.id}" value=${d.outcome || ''} onChange=${(e) => onOutcome(d.id, e.target.value)}>
-          <option value="">Not known yet</option><option value="held">Held up</option><option value="mixed">Mixed</option><option value="reversed">Reversed</option></select></label>`}</p>
+      ${over.length > 0 && html`<p class="over"><span>Instead of</span> ${others(over)}</p>`}
       ${d.outcome_note && html`<p class="note">${d.outcome_note}</p>`}
-    </div></article>`;
+    </div>
+    <p class="meta">${place === true && html`<a href="/wing/${encodeURIComponent(d.wing)}">${d.wing}</a>`}${(place === true || place === 'agent') && html`<${By} agent=${agent} />`}${place === 'day' ? html`<time>${write('time', d.ts)}</time>` : html`<${When} ts=${d.ts} />`}${ORIGIN[d.origin] && html`<span>${ORIGIN[d.origin]}</span>`}
+      ${onOutcome && html`<label class="outcome"><span>Outcome</span><select id="outcome-${d.id}" value=${d.outcome || ''} onChange=${(e) => onOutcome(d.id, e.target.value)}>
+        <option value="">No outcome yet</option><option value="held">Held up</option><option value="mixed">Mixed</option><option value="reversed">Reversed</option></select></label>`}</p></article>`;
 };
 
 export const saveOutcome = (id, outcome) => fetch('/api/outcome', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, outcome }) });
