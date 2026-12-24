@@ -40,6 +40,9 @@ _OVER = re.compile(rf",?\s*\b(?:instead of|rather than|as opposed to)\s+(.+?)\s*
 _STRONG_WHY = r"\b(?:because|since|given that|so that|due to)\b|(?<!\bis )(?<!\bwas )\bto (?=(?:avoid|prevent|preserve|ensure|reduce|save|match|keep)\b)"
 _WHY = re.compile(rf"[,;:]?\s*(?:{_STRONG_WHY}|\bso (?=(?:it|the|we|you|that|they|this|every|each|no|a|movement)\b)|\bwhich (?=(?:avoids|keeps|means|gives|lets|makes|preserves|prevents)\b)|\s[—–-]\s|[—–])\s*(.+)$", re.I)
 
+# "Just before committing, I changed ..." says when, not why.
+_WHEN = re.compile(r"^(?:just |right |only |even )?(?:before|after|while|whilst|once|when|until|during|next|first|then|later|meanwhile|finally|separately|along|if|at|in|on|by|from|as an?|for (?:now|the|this|that|a))\b(?!.*(?:\bso|[.;:—–])$)", re.I)
+
 _NOT_ONE = re.compile(r"\?\s*$|\b(?:if you|you can|you could|you should|you['’]ll|would you|do you want|let me know|want me to|I can|I could|I would|we could|"
                       r"happy to|feel free|unless you|once you|when you)\b", re.I)
 
@@ -65,7 +68,7 @@ def decisions_in(text: str) -> list:
         commit, before, rest = _COMMIT.search(sentence), None, sentence
         if commit and commit.start() > 0:
             lead = sentence[: commit.start()].strip()
-            if len(lead) > 12 and re.search(r"(?:[,;:—–]|\bso|\.)$", lead):
+            if len(lead) > 12 and re.search(r"(?:[,;:—–]|\bso|\.)$", lead) and not _WHEN.search(lead):
                 before = re.sub(r"[\s,;:—–]*(?:\b(?:so|and|but|therefore))?[\s,;:—–]*$", "", lead)
             rest = sentence[commit.start():]
         firm, over, why = _FIRM.search(sentence), _OVER.search(rest), _WHY.search(rest)
@@ -88,7 +91,7 @@ def decisions_in(text: str) -> list:
         found.append({
             "chosen": (chosen[0].upper() + chosen[1:])[:240],
             "alternatives": [next(g for g in over.groups() if g).strip(" ,;:.")] if over else [],
-            "why": reason.strip(" ,;:.") if reason else None,
+            "why": re.sub(r"^[a-z]+(?=[\s'’,])", lambda m: m.group().capitalize(), reason.strip(" ,;:.")) if reason else None,
             "quote": sentence,
         })
     return found

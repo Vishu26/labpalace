@@ -11,7 +11,7 @@ from . import __version__, store
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="labpalace", description="A memory palace for your experiments, and the decisions behind them.")
+    parser = argparse.ArgumentParser(prog="labpalace", description="MLOps for your AI agents. Every experiment and decision Claude, ChatGPT and Gemini make, logged on a timeline you can explore and present.")
     parser.add_argument("--version", action="version", version=f"labpalace {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="command")
 

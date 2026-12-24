@@ -85,20 +85,17 @@ class Server:
         agent = agent_named(self.client)
         known = (os.environ.get("CLAUDE_CODE_SESSION_ID") if agent == "claude" else
                  self.meta.get("threadId") or self.meta.get("antigravity.google/conversation_id") or self.meta.get("antigravity.google/root_conversation_id"))
-        if known:
-            row = self.db.execute("SELECT wing FROM rooms WHERE id=?", (known,)).fetchone()
-            return {"room": known, "wing": row["wing"] if row else self.wing}
-        room, now = f"waiting:{agent}:{os.getpid()}", time.time()
-        old = self.db.execute("SELECT 1 FROM rooms WHERE id=?", (room,)).fetchone()
-        store.put(self.db, "rooms", {"id": room, "wing": self.wing, "agent": agent, "title": None if old else about, "started": None if old else now, "ended": now})
-        return {"room": room, "wing": self.wing}
+        room = known or f"waiting:{agent}:{os.getpid()}"
+        store.open_room(self.db, room, wing=self.wing, agent=agent, title=about)
+        return {"room": room, "wing": self.db.execute("SELECT wing FROM rooms WHERE id=?", (room,)).fetchone()["wing"]}
 
     # -- tools --
 
     def log_decision(self, question, chosen, why=None, alternatives=(), decided_by=None, confidence=None, evidence=(), supersedes=None):
         agent, theirs = agent_named(self.client), decided_by == "user"
-        key = store.put_decision(self.db, **self._here(question), question=question, chosen=chosen, why=why, alternatives=alternatives,
-                                 confidence=confidence, evidence=list(evidence or []) or None, supersedes=supersedes, origin="asked" if theirs else "reported", decider="you" if theirs else agent)
+        with store.writing(self.db):
+            key = store.put_decision(self.db, **self._here(question), question=question, chosen=chosen, why=why, alternatives=alternatives, confidence=confidence,
+                                     evidence=list(evidence or []) or None, supersedes=supersedes, origin="asked" if theirs else "reported", decider="you" if theirs else agent)
         return f"Logged decision {key}."
 
     def log_experiment(self, name=None, id=None, **given):
@@ -109,11 +106,12 @@ class Server:
             if given.get("conclusion"):  # whoever says what it showed is done with it
                 given.setdefault("status", "finished")
         else:
-            given.update(self._here(name), origin="reported", kind="train")
+            given.update(origin="reported", kind="train")
             given.setdefault("status", "finished" if given.get("metrics") or given.get("conclusion") else "running")
         if given.get("status") in ("finished", "failed"):
             given["ended"] = time.time()
-        key = store.put_run(self.db, **({"id": id} if id else {}), name=name, **given)
+        with store.writing(self.db):
+            key = store.put_run(self.db, **({"id": id} if id else self._here(name)), name=name, **given)
         return f"Logged experiment {key}." + ("" if id else f" Pass id \"{key}\" to update it.")
 
     def log_metrics(self, id, points):

@@ -1,7 +1,7 @@
 // The facade. Every wing is a project, every window a session. Nothing here is decoration only:
 // a wing is as tall as the work done in it, and windows fill from the ground up as sessions happen.
 import { html, useLayoutEffect, useRef, useState } from './vendor/preact-htm.js';
-import { AGENTS, arch, count, plain, when } from './parts.js';
+import { AGENTS, arch, count, plain, useSize, when } from './parts.js';
 
 const WALL = 2.1; // height of the arcade that joins the wings, in window widths
 
@@ -33,12 +33,12 @@ function plan(wings, width, height) {
 const dome = (cx, y, w, h) => `M${cx - w * 0.44} ${y}C${cx - w * 0.66} ${y - h * 0.4} ${cx - w * 0.3} ${y - h * 0.68} ${cx} ${y - h}C${cx + w * 0.3} ${y - h * 0.68} ${cx + w * 0.66} ${y - h * 0.4} ${cx + w * 0.44} ${y}Z`;
 const lee = (cx, y, w, h) => `M${cx + w * 0.44} ${y}C${cx + w * 0.66} ${y - h * 0.4} ${cx + w * 0.3} ${y - h * 0.68} ${cx} ${y - h}C${cx + w * 0.26} ${y - h * 0.6} ${cx + w * 0.4} ${y - h * 0.34} ${cx + w * 0.14} ${y}Z`;
 
-const Dome = ({ cx, y, w, h }) => html`<g>
+export const Dome = ({ cx, y, w, h }) => html`<g>
   <path class="stone" d=${dome(cx, y, w, h)} /><path class="shade" d=${lee(cx, y, w, h)} />
   <path class="gilt" d="M${cx} ${y - h + 2}V${y - h * 1.34}" /><circle class="bead" cx=${cx} cy=${y - h * 1.1} r=${Math.max(1.6, w * 0.035)} /></g>`;
 
 // A small open pavilion, the kind that lines the roofs of Rajput palaces.
-const Pavilion = ({ cx, y, w }) => {
+export const Pavilion = ({ cx, y, w }) => {
   const h = w * 0.62, post = Math.max(1.6, w * 0.08);
   return html`<g><path class="hollow" d="M${cx - w * 0.36} ${y}V${y - h}H${cx + w * 0.36}V${y}Z" />
     ${[-0.38, -0.04, 0.3].map((at) => html`<rect class="stone" x=${cx + w * at} y=${y - h} width=${post} height=${h} />`)}
@@ -46,7 +46,7 @@ const Pavilion = ({ cx, y, w }) => {
     <${Dome} cx=${cx} y=${y - h - w * 0.11} w=${w * 0.72} h=${w * 0.5} /></g>`;
 };
 
-const Battlement = ({ x, y, w, u }) => {
+export const Battlement = ({ x, y, w, u }) => {
   const n = Math.max(3, Math.round(w / (u * 0.3))), s = w / n;
   return html`<path class="stone" d=${Array.from({ length: n }, (_, i) => `M${x + i * s + s * 0.12} ${y + 1}V${y - s * 0.42}Q${x + i * s + s / 2} ${y - s * 1.15} ${x + (i + 1) * s - s * 0.12} ${y - s * 0.42}V${y + 1}Z`).join('')} />`;
 };
@@ -63,17 +63,24 @@ function Roof({ t, y, u }) {
   return html`<${Battlement} x=${t.x} y=${y} w=${t.w} u=${u} />`;
 }
 
-function Window({ room, x, y, u, onPoint }) {
-  const w = u * 0.56, h = u * 0.86, left = x + (u - w) / 2, top = y + u * 0.2, held = room.decisions + room.runs;
-  const glow = room.live || held >= 4 ? 'bright' : held >= 1 ? 'lit' : 'dim';
-  const about = `${plain(room.title)}. ${AGENTS[room.agent]}, ${when(room.started)}. ${count(room.decisions, 'decision')}, ${count(room.runs, 'experiment')}.`;
+const lamp = (room) => (room.live || room.decisions + room.runs >= 4 ? 'bright' : room.decisions + room.runs ? 'lit' : 'dim');
+const about = (room) => (room.about ??= `${plain(room.title)}. ${AGENTS[room.agent]}, ${when(room.started)}. ${count(room.decisions, 'decision')}, ${count(room.runs, 'experiment')}.`);
+
+// A window too small for detail: only its shape and its light.
+export const Slit = ({ room, x, y, u, href, onPoint }) => {
+  const point = () => onPoint({ room, x: x + u / 2, y });
+  return html`<a href=${href} class="window ${room.agent} ${lamp(room)} ${room.live ? 'live' : ''}" aria-label=${about(room)} onPointerEnter=${point} onFocus=${point} onPointerLeave=${() => onPoint(null)} onBlur=${() => onPoint(null)}><path class="glass" d=${arch(room.agent, x + u * 0.24, y + u * 0.3, u * 0.52, u * 0.8)} /></a>`;
+};
+
+export function Window({ room, x, y, u, onPoint, href = `/room/${encodeURIComponent(room.id)}`, plainly }) {
+  const w = u * 0.56, h = u * 0.86, left = x + (u - w) / 2, top = y + u * 0.2;
   const point = (e) => onPoint({ room, x: left + w / 2, y: top, w });
-  return html`<a href="/room/${encodeURIComponent(room.id)}" class="window ${room.agent} ${glow} ${room.live ? 'live' : ''}" aria-label=${about}
+  return html`<a href=${href} class="window ${room.agent} ${lamp(room)} ${room.live ? 'live' : ''}" aria-label=${about(room)}
       onPointerEnter=${point} onFocus=${point} onPointerLeave=${() => onPoint(null)} onBlur=${() => onPoint(null)}>
     <rect class="reach" x=${x} y=${y} width=${u} height=${u * 1.38} />
     <path class="surround" d=${arch(room.agent, left - u * 0.075, top - u * 0.075, w + u * 0.15, h + u * 0.09)} />
     <path class="glass" d=${arch(room.agent, left, top, w, h)} />
-    ${room.agent !== 'script' && html`<path class="reveal" d="M${left + 0.5} ${top + h}V${top + w * 0.62}" /><path class="bars" d="M${left + w / 2} ${top + w * 0.1}V${top + h}M${left} ${top + h * 0.6}H${left + w}" />`}
+    ${room.agent !== 'script' && !plainly && html`<path class="reveal" d="M${left + 0.5} ${top + h}V${top + w * 0.62}" /><path class="bars" d="M${left + w / 2} ${top + w * 0.1}V${top + h}M${left} ${top + h * 0.6}H${left + w}" />`}
     ${room.runs > 0 ? html`<g><rect class="stone" x=${left - u * 0.11} y=${top + h - u * 0.15} width=${w + u * 0.22} height=${u * 0.2} rx="1" />
         <path class="rail" d=${Array.from({ length: 5 }, (_, i) => `M${left - u * 0.03 + (i * (w + u * 0.06)) / 4} ${top + h - u * 0.1}v${u * 0.1}`).join('')} />
         <rect class="shade" x=${left - u * 0.07} y=${top + h + u * 0.05} width=${w + u * 0.14} height=${u * 0.06} /></g>`
@@ -112,12 +119,7 @@ function Distance({ width, ground, u }) {
 
 export function Palace({ wings }) {
   const holder = useRef(), [size, setSize] = useState(null), [point, setPoint] = useState(null);
-  useLayoutEffect(() => {
-    const measure = () => { const box = holder.current.getBoundingClientRect(); setSize([Math.round(box.width), Math.round(box.height)]); };
-    const watch = new ResizeObserver(measure);
-    watch.observe(holder.current);
-    return () => watch.disconnect();
-  }, []);
+  useSize(holder, setSize);
   const label = 58, p = size && plan(wings, size[0], size[1] - label), ground = size && size[1] - label;
   const tall = p && p.towers.find((t) => t.rank === 0);
   useLayoutEffect(() => { if (p) holder.current.scrollLeft = tall.x + tall.w / 2 - size[0] / 2; }, [p && p.width, size && size[0]]);

@@ -1,7 +1,7 @@
 // One session. The corridor is the whole session at a glance: a bay per prompt, a door per decision, a frame per
 // experiment, a floor tile per tool call. Below it is the same story in words.
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from './vendor/preact-htm.js';
-import { By, Decision, Mark, Prose, arch, count, nice, num, plain, saveOutcome, span, useData, when } from './parts.js';
+import { By, Decision, Mark, Prose, When, arch, count, nice, num, plain, saveOutcome, span, useData } from './parts.js';
 import { Spark } from './chart.js';
 
 // Split the session at each prompt, and put every decision and experiment where it happened.
@@ -29,17 +29,17 @@ function tell({ events, decisions, runs }) {
   return turns;
 }
 
-const DoorSet = ({ d, agent }) => {
+export const DoorSet = ({ d, agent, k = 1 }) => {
   const shut = Math.min((d.alternatives || []).length, 4), width = 92 + shut * 40;
-  return html`<svg class=${agent} width=${width} height="156" viewBox="0 0 ${width} 156" aria-hidden="true">
+  return html`<svg class=${agent} width=${width * k} height=${156 * k} viewBox="0 0 ${width} 156" aria-hidden="true">
     <path class="spill" d="M16 130H68L92 156H4Z" />
     <path class="surround" d=${arch('claude', 8, 6, 68, 124)} /><path class="open" d=${arch('claude', 15, 14, 54, 116)} />
     <path class="leaf" d="M69 42L52 50V136L69 130Z" /><circle class="knob" cx="56" cy="94" r="2" />
     ${Array.from({ length: shut }, (_, i) => html`<g><path class="jamb" d=${arch('claude', 90 + i * 40, 46, 30, 84)} /><path class="panel" d="M${105 + i * 40} 52V130" /><circle class="knob" cx=${100 + i * 40} cy="96" r="1.6" /></g>`)}</svg>`;
 };
 
-const Frame = ({ r, agent }) => html`<div class="picture ${agent}"><${Spark} points=${r.spark} agent=${agent} width="118" height="62" />
-  ${r.headline && r.metrics && r.metrics[r.headline] != null ? html`<b>${num(r.metrics[r.headline])}</b><span>${nice(r.headline)}</span>` : html`<b>${r.status === 'finished' ? 'No numbers' : r.status[0].toUpperCase() + r.status.slice(1)}</b>`}</div>`;
+export const Frame = ({ r, agent }) => html`<div class="picture ${agent}"><${Spark} points=${r.spark} agent=${agent} width="118" height="62" />
+  ${r.status !== 'failed' && r.headline && r.metrics && r.metrics[r.headline] != null ? html`<b>${num(r.metrics[r.headline])}</b><span>${nice(r.headline)}</span>` : html`<b>${r.status === 'finished' ? 'No numbers' : r.status[0].toUpperCase() + r.status.slice(1)}</b>`}</div>`;
 
 // Tool calls are the floor: one tile each, in order, smaller when there are many.
 const TILE = { read: 'look', search: 'look', web: 'look', edit: 'change', plan: 'change', run: 'work', agent: 'work' };
@@ -86,7 +86,7 @@ export const RunCard = ({ r, place = true }) => html`<article class="run" id=${r
   <div><h3><a href="/run/${r.id}">${r.name}</a></h3>
     ${r.headline && r.metrics && html`<p class="score"><b>${num(r.metrics[r.headline])}</b> ${nice(r.headline)}</p>`}
     ${r.conclusion && html`<p class="why">${r.conclusion}</p>`}
-    <p class="meta">${place && html`<a href="/wing/${encodeURIComponent(r.wing)}">${r.wing}</a><${By} agent=${r.agent || 'script'} />`}<time>${when(r.ts)}</time>${r.status !== 'finished' && html`<span class="status ${r.status}">${r.status}</span>`}</p></div></article>`;
+    <p class="meta">${place && html`<a href="/wing/${encodeURIComponent(r.wing)}">${r.wing}</a><${By} agent=${r.agent || 'script'} />`}<${When} ts=${r.ts} />${r.status !== 'finished' && html`<span class="status ${r.status}">${r.status}</span>`}</p></div></article>`;
 
 const Prompt = ({ e }) => {
   const [open, setOpen] = useState(false), short = e.text.replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*{2,}/g, ''), long = short.length > 420;
@@ -116,10 +116,10 @@ export function Room({ id, version, bump }) {
   if (data.error) return html`<div class="page"><h1>This room is not here</h1><p>It may not have been read yet. Go back to <a href="/">the palace</a>.</p></div>`;
   const { room, helpers } = data, outcome = (d, value) => saveOutcome(d, value).then(bump);
   return html`<header class="hall"><div class="page"><h1>${plain(room.title)}</h1>
-      <p class="meta"><a href="/wing/${encodeURIComponent(room.wing)}">${room.wing}</a><${By} agent=${room.agent} />${room.model && html`<span>${room.model}</span>`}<time>${when(room.started)}</time>
+      <p class="meta"><a href="/wing/${encodeURIComponent(room.wing)}">${room.wing}</a><${By} agent=${room.agent} />${room.model && html`<span>${room.model}</span>`}<${When} ts=${room.started} />
         <span>${span(room.ended - room.started)}</span>${room.tokens_out && html`<span>${room.tokens_out.toLocaleString()} tokens written</span>`}</p></div>
       ${turns.length > 0 && html`<${Corridor} bays=${turns.map((t, i) => ({ title: t.prompt ? t.prompt.text : 'Before the first prompt', href: `#turn-${i}`, agent: room.agent, things: t.things, acts: t.acts }))} />
-        <div class="ground"><p class="page legend"><span>Each floor tile is a tool call:</span><span class="look">looked something up</span><span class="work">ran a command</span><span class="change">changed a file</span><span class="failed">failed</span></p></div>`}</header>
+        <div class="ground">${turns.some((t) => t.acts.length > 0) && html`<p class="page legend"><span>Each floor tile is a tool call:</span><span class="look">looked something up</span><span class="work">ran a command</span><span class="change">changed a file</span><span class="failed">failed</span></p>`}</div>`}</header>
     <main class="page story ${room.agent}">
       <div class="bar"><div class="switch" role="group" aria-label="How much to show"><button type="button" aria-pressed=${!everything} onClick=${() => setChoice(false)}>Key moments</button><button type="button" aria-pressed=${everything} onClick=${() => setChoice(true)}>Everything</button></div></div>
       ${turns.map((t, i) => html`<section class="turn" id="turn-${i}">${t.prompt && html`<${Prompt} e=${t.prompt} />`}

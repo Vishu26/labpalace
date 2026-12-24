@@ -88,6 +88,20 @@ class Mcp(Palace):
         self.assertEqual(self.one("SELECT room, wing, event FROM decisions WHERE question='c?'"), {"room": "c2", "wing": "trees", "event": "c2:t9"})
         self.assertEqual(self.all("SELECT id FROM rooms WHERE id LIKE 'waiting:%'"), [])
 
+    def test_nothing_logged_waits_for_a_transcript(self):
+        """Transcripts get deleted, compressed, or left on a training machine. What was logged has its place in time anyway."""
+        from labpalace.server import timeline
+        self.talk(self.call("log_decision", question="Which loss?", chosen="Huber", why="x"), self.call("log_experiment", name="huber", metrics={"rmse": 3}), env={"CLAUDE_CODE_SESSION_ID": "c1"})
+        self.talk(self.call("log_experiment", {"threadId": "t1"}, name="vit"), client="codex-mcp-client")
+        script = "import sys; sys.path.insert(0, %r); import labpalace as lab; " % str(PACKAGE.parent)
+        for code, env in (("lab.init('by claude').finish()", {"CLAUDE_CODE_SESSION_ID": "c3"}), ("lab.init('by hand').finish()", {}), ("lab.decide('Which split?', 'By site')", {})):
+            subprocess.run([sys.executable, "-c", script + code], cwd=self.project, env={**os.environ, **env}, check=True, timeout=20)
+        seen = [(s["agent"], s["wing"], s["title"], len(s["decisions"]), len(s["runs"])) for s in timeline(self.db)["sittings"]]
+        self.assertEqual(seen, [("claude", "trees", "Which loss?", 1, 1), ("chatgpt", "trees", "vit", 0, 1), ("claude", "trees", "by claude", 0, 1), ("script", "trees", "by hand", 0, 1), ("script", "trees", "Which split?", 1, 0)])
+        self.claude(asks("Compare two losses"), says("Sure"), session="c1")  # and once there is a transcript, it knows better
+        mine(self.db)
+        self.assertEqual(self.one("SELECT title, model, datetime(started, 'unixepoch') AS started FROM rooms WHERE id='c1'"), {"title": "Compare two losses", "model": "claude-x", "started": "2026-12-01 10:00:00"})
+
     def test_the_plugin_folder_is_not_a_project(self):
         store.put(self.db, "rooms", {"id": "t2", "wing": "trees", "agent": "chatgpt"})
         self.talk(self.call("log_decision", {"threadId": "t2"}, question="a?", chosen="one", why="x"), self.call("log_experiment", {"threadId": "new"}, name="b"), client="codex-mcp-client", cwd=PACKAGE)
@@ -118,9 +132,8 @@ class Hook(Palace):
 
     def test_the_end_of_a_turn_is_read_in_the_background(self):
         path = self.claude(asks("Go"), says("I'll use Huber loss instead of MSE because of the outliers."))
-        began = time.time()
-        self.assertIsNone(self.hook("claude", hook_event_name="Stop", transcript_path=str(path)))
-        self.assertLess(time.time() - began, 1.5)  # the agent does not wait for the reading
+        with store.writing(self.db):  # nothing can be saved meanwhile, so a hook that waited for the reading would never return
+            self.assertIsNone(self.hook("claude", hook_event_name="Stop", transcript_path=str(path)))
         wait_for(lambda: self.all("SELECT chosen FROM decisions"))
 
     def test_antigravity_always_gets_an_object(self):
@@ -134,6 +147,11 @@ class Hook(Palace):
         done = subprocess.run([sys.executable, MAIN, "hook", "claude"], input="not json", stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         self.assertIn("JSONDecodeError", (store.home() / "hook.log").read_text())
+
+
+def stamp() -> str:
+    """The time, the way a transcript writes it: a command is dated when it starts, and its result when it is done."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
 
 
 class Script(Palace):
@@ -155,6 +173,23 @@ class Script(Palace):
         self.assertEqual(self.one("SELECT agent FROM rooms")["agent"], "script")
         self.assertEqual((self.one("SELECT evidence FROM decisions")["evidence"]), json.dumps([run["id"]]))
 
+    def test_settings_come_in_many_shapes(self):
+        done = self.script("""
+            import argparse, collections, dataclasses
+            like_hydra = collections.UserDict(lr=0.1, model=collections.UserDict(depth=12, dims=(64, 128)))
+            Settings = dataclasses.make_dataclass("Settings", [("lr", float)])
+            for config in (like_hydra, argparse.Namespace(lr=0.1), Settings(0.1), None): lab.init("x", config=config).finish()""")
+        self.assertEqual(done.stderr, "")
+        self.assertEqual([json.loads(r["config"] or "null") for r in self.all("SELECT config FROM runs ORDER BY ts")], [{"lr": 0.1, "model": {"depth": 12, "dims": [64, 128]}}, {"lr": 0.1}, {"lr": 0.1}, None])
+
+    def test_a_broken_outbox_does_not_stop_the_rest(self):
+        folder = self.user / "outbox"
+        folder.mkdir()
+        (folder / "0.db").write_bytes(b"cut off")
+        (folder / "1.db").touch()
+        self.claude(asks("Hi"), says("Hello"))
+        self.assertEqual(mine(self.db)["read"], 1)
+
     def test_a_crash_is_recorded_and_still_raised(self):
         done = self.script('run = lab.init("bad"); run.log({"loss": float("nan")}); raise ValueError("shapes differ")')
         self.assertNotEqual(done.returncode, 0)
@@ -167,30 +202,74 @@ class Script(Palace):
         self.assertEqual(store.state_of({**run, "ended": run["ended"] - 4 * 3600}), "unfinished")
         self.assertEqual(store.state_of({**run, "status": "finished", "ended": 1}), "finished")
 
+    def test_the_last_numbers_do_not_wait_for_the_next(self):
+        done = self.script("""
+            import time
+            from labpalace import store
+            run = lab.init("vit")
+            run.log({"loss": 0.5}, step=1)
+            run.log({"val_map": 0.3}, step=1)  # at once after the other, and then nothing for a long time
+            time.sleep(1.5)
+            print(*[r["key"] for r in store.connect().execute("SELECT key FROM points ORDER BY key")])""")
+        self.assertEqual((done.stdout.strip(), done.stderr), ("loss val_map", ""))
+
+    def test_a_full_disk_does_not_stop_the_training(self):
+        done = self.script("""
+            import sqlite3, time
+            from labpalace import store
+            run, real = lab.init("vit"), store.writing
+            run.log({"loss": 0.5})
+            def full(db): raise sqlite3.OperationalError("database or disk is full")
+            store.writing = full
+            for i in range(3): time.sleep(0.6); run.log({"loss": 0.4 - i / 10})
+            store.writing = real
+            run.finish("Made it")""")
+        self.assertEqual((done.returncode, done.stderr.count("disk is full")), (0, 1))
+        self.assertEqual((self.one("SELECT COUNT(*) n FROM points")["n"], self.one("SELECT conclusion FROM runs")["conclusion"]), (4, "Made it"))
+
+    @unittest.skipIf(not hasattr(os, "fork"), "needs fork")
+    def test_a_copy_that_ends_does_not_end_the_run(self):
+        done = self.script("""
+            import os
+            from labpalace import store
+            run = lab.init("vit"); run.log({"loss": 0.5}); run.log({"loss": 0.4})
+            if not os.fork(): sys.exit()
+            os.wait()
+            print(store.connect().execute("SELECT status FROM runs").fetchone()[0])""")
+        self.assertEqual(done.stdout.strip(), "running")
+        self.assertEqual(self.one("SELECT status FROM runs")["status"], "finished")
+
     def test_a_script_run_by_an_agent_joins_its_session(self):
+        start = stamp()
         done = self.script('lab.init("vit").log({"loss": 0.5})', CLAUDE_CODE_SESSION_ID="c1")
         self.assertEqual(done.stderr, "")
-        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-        self.claude({**asks("Train"), "timestamp": now}, {**calls("Bash", "t1", command="python train.py"), "timestamp": now}, {**returns("t1", "loss 0.5\nacc 0.9"), "timestamp": now})
+        self.claude({**asks("Train"), "timestamp": start}, {**calls("Bash", "t1", command="python train.py"), "timestamp": start}, {**returns("t1", "loss 0.5\nacc 0.9"), "timestamp": stamp()})
         mine(self.db)
         self.assertEqual(self.all("SELECT name, room, event, origin FROM runs"), [{"name": "vit", "room": "c1", "event": "c1:t1", "origin": "script"}])  # not counted twice
 
     @unittest.skipIf(not hasattr(os, "getuid") or os.getuid() == 0, "needs an ordinary user")
     def test_a_sandboxed_script_leaves_its_results_where_they_are_found(self):
-        before = set(store.outboxes())
         locked = self.user / "locked"
         locked.mkdir(mode=0o500)
         done = self.script('lab.init("in a sandbox").log({"loss": 0.5})', LABPALACE_HOME=str(locked / "palace"))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        left = set(store.outboxes()) - before
-        self.assertEqual(len(left), 1)
-        try:
-            store.merge(self.db, next(iter(left)))
-            store.merge(self.db, next(iter(left)))
-            self.assertEqual(self.all("SELECT name, status FROM runs"), [{"name": "in a sandbox", "status": "finished"}])
-        finally:
-            for box in left:
-                box.unlink()
+        self.assertEqual([mine(self.db)["read"], mine(self.db)["read"]], [1, 0])  # found, and not taken for something new the next time
+        store.merge(self.db, *store.outboxes())  # safe to repeat
+        self.assertEqual(self.all("SELECT name, status FROM runs"), [{"name": "in a sandbox", "status": "finished"}])
+
+    @unittest.skipIf(not hasattr(os, "getuid") or os.getuid() == 0, "needs an ordinary user")
+    def test_an_agents_sandboxed_script_joins_its_session(self):
+        locked = self.user / "locked"
+        locked.mkdir(mode=0o500)
+        start = stamp()
+        self.script('run = lab.init("vit"); run.log({"loss": 0.5}); run.decide("Stop?", "Yes")', CLAUDE_CODE_SESSION_ID="c1", LABPALACE_HOME=str(locked / "palace"))
+        path = self.claude({**asks("Train the first model"), "timestamp": start}, {**calls("Bash", "t1", command="python train.py --lr 0.1"), "timestamp": start}, {**returns("t1", "loss 0.5\nacc 0.9"), "timestamp": stamp()})
+        mine(self.db, "claude", path)  # as the hook does after each turn
+        self.assertEqual(self.all("SELECT name, room, event, origin FROM runs"), [{"name": "vit", "room": "c1", "event": "c1:t1", "origin": "script"}])  # not counted twice
+        self.db.execute("UPDATE decisions SET outcome='held'")
+        store.merge(self.db, *store.outboxes())
+        self.assertEqual(self.one("SELECT r.title, x.event, d.outcome FROM rooms r JOIN runs x ON x.room = r.id JOIN decisions d ON d.room = r.id"),
+                         {"title": "Train the first model", "event": "c1:t1", "outcome": "held"})  # what was learned since is still there
 
 
 class Site(Palace):
@@ -234,7 +313,7 @@ class Site(Palace):
         self.assertIn("HttpOnly; SameSite=Strict", headers["Set-Cookie"])
 
     def test_pages_and_files(self):
-        for path, kind in (("/", "text/html"), ("/room/c1", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts/kalnia.woff2", "font/woff2")):
+        for path, kind in (("/", "text/html"), ("/room/c1", "text/html"), ("/present", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts/kalnia.woff2", "font/woff2")):
             status, headers, body = self.ask(path, **self.cookie)
             self.assertEqual((status, headers["Content-Type"].split(";")[0], bool(body)), (200, kind, True), path)
             self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
@@ -252,6 +331,52 @@ class Site(Palace):
         self.assertEqual(self.get("/api/search?q=%22%20OR%20*"), [])  # search syntax is just words here
         self.assertEqual(self.ask("/api/room/nope", **self.cookie)[0], 404)
 
+    def test_a_session_picked_up_again_later_gets_a_second_place_in_time(self):
+        hour, at = 3600, 1_700_000_000
+        store.put(self.db, "rooms", {"id": "c2", "wing": "birds", "agent": "chatgpt", "title": "Pick a threshold", "started": at, "ended": at + 30 * hour})
+        store.put(self.db, "rooms", {"id": "c2:helper", "parent": "c2", "wing": "birds", "agent": "chatgpt", "started": at + 90 * 60})
+        for n, (room, ts, seconds) in enumerate([("c2", at, 60), ("c2:helper", at + 90 * 60, 30 * 60), ("c2", at + 3 * hour, None), ("c2", at + 30 * hour, 5)]):
+            store.put(self.db, "events", {"id": f"e{n}", "room": room, "seq": n, "ts": ts, "seconds": seconds, "kind": "act"})
+        store.put_decision(self.db, wing="birds", room="c2:helper", chosen="Per species", ts=at + 91 * 60, origin="reported")
+        store.put_run(self.db, points=[], room="c2", wing="birds", name="per species", metrics={"map": 0.4, "loss": 1.0}, status="failed", ts=at + 30 * hour)
+        found = self.get("/api/timeline")
+        sittings = [s for s in found["sittings"] if s["id"] == "c2"]
+        # What a helper does fills the gap: 0:00 to 3:00 is one sitting, though the session itself was silent for three hours.
+        self.assertEqual([(s["started"] - at, s["ended"] - at) for s in sittings], [(0, 3 * hour), (30 * hour, 30 * hour + 5)])
+        self.assertEqual([([d["chosen"] for d in s["decisions"]], [(r["name"], r["status"], r["headline"]) for r in s["runs"]]) for s in sittings], [(["Per species"], []), ([], [("per species", "failed", "map")])])
+        self.assertEqual((found["metrics"], found["sample"]), ({"trees": "val_rmse", "birds": "map"}, False))
+        self.assertEqual([s["started"] for s in found["sittings"]], sorted(s["started"] for s in found["sittings"]))
+
+    def test_the_timeline_is_kept_until_something_changes(self):
+        chosen = lambda: [d for s in self.get("/api/timeline")["sittings"] for d in s["decisions"]]
+        from labpalace import server
+        with mock.patch.object(server, "timeline", wraps=server.timeline) as work:
+            self.assertEqual([chosen()[0]["outcome"] for _ in range(3)], [None] * 3)
+            self.assertLessEqual(work.call_count, 2)  # two if a minute happened to end in between
+            self.ask("/api/outcome", "POST", json.dumps({"id": self.decision, "outcome": "mixed"}), **self.cookie, Content_Type="application/json")
+            self.assertEqual(chosen()[0]["outcome"], "mixed")
+            store.put_decision(self.db, wing="trees", room="c1", chosen="Adam", origin="reported")
+            self.assertEqual({d["chosen"] for d in chosen()}, {"Huber", "Adam"})
+
+    def test_no_odd_value_stops_a_page(self):
+        """A browser refuses all of an answer that has one Infinity in it."""
+        endless = [f"plot_{n}" for n in range(9000)]
+        run = store.put_run(self.db, points=[("loss", 1, 2.0), ("loss", 2, float("nan")), ("loss", 3, 1.0)], room="c1", wing="trees", name="odd", status="finished", metrics={"loss": float("nan")},
+                            config={"max_norm": float("inf"), "betas": (0.9, float("nan")), "files": endless, ("a", 1): Path("x"), "text": "word " * 90000, "password": "hunter2hunter2"})
+        strict = {"parse_constant": lambda name: self.fail(f"{name} is not JSON")}
+        for path in ("/api/palace", "/api/timeline", "/api/runs", "/api/room/c1", f"/api/run/{run}"):
+            json.loads(self.ask(path, **self.cookie)[2], **strict)
+        found = self.get(f"/api/run/{run}")
+        self.assertEqual((found["run"]["metrics"], found["curves"]), ({"loss": "nan"}, {"loss": [[1.0, 2.0], [3.0, 1.0]]}))
+        config = found["run"]["config"]
+        self.assertEqual((config["max_norm"], config["betas"], config["files"][-1], config["('a', 1)"], config["password"]), ("inf", [0.9, "nan"], "and 8,900 more", "x", "[hidden]"))
+        self.assertLess(len(config["text"]), 4200)
+
+    def test_small_curves(self):
+        flat = store.put_run(self.db, points=[], room="c1", wing="trees", name="no curve", metrics={"val_rmse": 2.0}, status="finished")
+        self.assertEqual(self.get(f"/api/sparks?ids={self.run_id},{flat},nope"), {self.run_id: [[1, 4.0], [2, 3.0]]})
+        self.assertEqual(self.get("/api/sparks"), {})
+
     def test_outcomes_can_be_set_only_from_the_page(self):
         body = json.dumps({"id": self.decision, "outcome": "held"})
         self.assertEqual(self.ask("/api/outcome", "POST", body, **self.cookie, Content_Type="text/plain")[0], 404)
@@ -263,6 +388,7 @@ class Site(Palace):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
         connection.request("GET", "/api/live", headers=self.cookie)
         answer = connection.getresponse()
+        self.assertEqual((answer.fp.readline(), answer.fp.readline()), (b": hello\n", b"\n"))  # at once, or Safari and Firefox do not count it as open
         heard = []
         threading.Thread(target=lambda: heard.append(answer.fp.readline()), daemon=True).start()
         time.sleep(2)
@@ -340,6 +466,12 @@ class Manifests(unittest.TestCase):
             self.assertEqual(json.loads((PACKAGE / name).read_text())["version"], __version__, name)
         for path in [*PACKAGE.rglob("*.json"), *(root / ".claude-plugin").glob("*.json"), *(root / ".agents").rglob("*.json")]:
             json.loads(path.read_text())
+
+    def test_it_describes_itself_the_same_way_everywhere(self):
+        root = PACKAGE.parent
+        said = re.search(r'^description = "(.+)"$', (root / "pyproject.toml").read_text(), re.M).group(1)
+        for path in (PACKAGE / ".claude-plugin/plugin.json", PACKAGE / ".codex-plugin/plugin.json", PACKAGE / "plugin.json", root / ".claude-plugin/marketplace.json"):
+            self.assertEqual(json.loads(path.read_text())["description"], said, path)
 
 
 if __name__ == "__main__":

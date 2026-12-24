@@ -1,4 +1,4 @@
-"""LabPalace: a memory palace for experiments and the decisions behind them.
+"""LabPalace: MLOps for your AI agents. Every experiment and decision they make, on a timeline.
 
     import labpalace as lab
 
@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import atexit
 import os
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import traceback
+from collections.abc import Mapping
 
 from . import store
 
@@ -45,33 +48,38 @@ class Run:
 
     def __init__(self, name=None, wing=None, config=None, hypothesis=None, kind="train"):
         self._db, self.id, self._waiting, self._saved, self._step, self._done = store.connect_or_outbox(), store.new_id("r"), {}, 0.0, -1, False
+        self._lock, self._later, self._troubled, self._process = threading.RLock(), None, False, os.getpid()
         script = os.path.basename(sys.argv[0] or "") or "notebook"
         self.name, self.wing = name or os.path.splitext(script)[0], wing or store.wing_for(os.getcwd()) or "Home"
         self.agent, self.room = _calling_room()
         self.metrics: dict = {}
-        now = time.time()
+        self.room = self.room or "script:" + self.id  # started by hand: the run gets a room of its own
         with store.writing(self._db):
-            if not self.room:  # started by hand: the run gets a room of its own
-                self.room = "script:" + self.id
-                store.put(self._db, "rooms", {"id": self.room, "wing": self.wing, "agent": "script", "title": self.name, "cwd": os.getcwd(), "started": now, "ended": now})
-            store.put_run(self._db, id=self.id, room=self.room, wing=self.wing, ts=now, name=self.name, kind=kind, hypothesis=hypothesis, config=_plain(config),
+            store.open_room(self._db, self.room, wing=self.wing, agent=self.agent, title=self.name, cwd=os.getcwd())
+            store.put_run(self._db, id=self.id, room=self.room, wing=self.wing, ts=time.time(), name=self.name, kind=kind, hypothesis=hypothesis, config=_plain(config),
                           command=" ".join(sys.argv), status="running", origin="script", cwd=os.getcwd(), git=_git())
         atexit.register(self._exit)
 
     def log(self, metrics: dict, step=None) -> None:
         """Record numbers at a step. Steps count up by themselves if you leave them out."""
-        self._step = self._step + 1 if step is None else step
-        for key, value in metrics.items():
-            value = float(value)  # also accepts a tensor or numpy scalar
-            self._waiting[(key, float(self._step))] = value
-            self.metrics[key] = value
-        if time.time() - self._saved > 0.5:  # write at most twice a second, so logging never slows training
-            self._save()
+        with self._lock:
+            self._step = self._step + 1 if step is None else step
+            for key, value in metrics.items():
+                value = float(value)  # also accepts a tensor or numpy scalar
+                self._waiting[(key, float(self._step))] = value
+                self.metrics[key] = value
+            if time.time() - self._saved > 0.5:  # write at most twice a second, so logging never slows training
+                self._save()
+            elif not self._later:  # what comes in between is written soon after, even if nothing else is logged for an hour
+                self._later = threading.Timer(0.5, self._catch_up)
+                self._later.daemon = True
+                self._later.start()
 
     def decide(self, question: str, chosen: str, over=(), why: str = None, confidence: float = None) -> str:
         """Record a choice, what it beat, and why."""
-        return store.put_decision(self._db, wing=self.wing, room=self.room, question=question, chosen=chosen, alternatives=[over] if isinstance(over, str) else list(over),
-                                  why=why, confidence=confidence, evidence=[self.id], origin="reported", decider=self.agent if self.agent != "script" else "you")
+        with self._lock:
+            return store.put_decision(self._db, wing=self.wing, room=self.room, question=question, chosen=chosen, alternatives=[over] if isinstance(over, str) else list(over),
+                                      why=why, confidence=confidence, evidence=[self.id], origin="reported", decider=self.agent if self.agent != "script" else "you")
 
     def finish(self, conclusion: str = None, status: str = "finished") -> None:
         if not self._done:
@@ -79,16 +87,28 @@ class Run:
             self._save(status=status, conclusion=conclusion)
 
     def _save(self, **more) -> None:
-        points, self._waiting, self._saved = [(k, s, v) for (k, s), v in self._waiting.items()], {}, time.time()
-        # NaN has no place in JSON, and a diverged loss should not break the page that shows it.
-        points = [p for p in points if p[2] == p[2] and abs(p[2]) != float("inf")]
-        metrics = {k: v if v == v and abs(v) != float("inf") else str(v) for k, v in self.metrics.items()}
-        with store.writing(self._db):
-            store.put_run(self._db, points=points, id=self.id, metrics=metrics or None, ended=time.time(), **more)
-            self._db.execute("UPDATE rooms SET ended=? WHERE id=? AND agent='script'", (time.time(), self.room))
+        with self._lock:
+            try:
+                with store.writing(self._db):
+                    store.put_run(self._db, points=[(k, s, v) for (k, s), v in self._waiting.items()], id=self.id, metrics=self.metrics or None, ended=time.time(), **more)
+                    self._db.execute("UPDATE rooms SET ended=? WHERE id=? AND source IS NULL", (time.time(), self.room))
+                self._waiting = {}
+            except sqlite3.Error as why:  # a full disk, for example: the training goes on, and the numbers wait for the next time
+                if not self._troubled:
+                    self._troubled = True
+                    print(f"labpalace: {self.name!r} cannot be saved right now: {why}", file=sys.stderr)
+            self._saved = time.time()
+
+    def _catch_up(self) -> None:
+        with self._lock:
+            self._later = None
+            if self._waiting:
+                self._save()
 
     def _exit(self) -> None:
         """The script ended without calling finish(): work out whether it crashed."""
+        if os.getpid() != self._process:
+            return  # a copy of the script (a fork) ended, not the script
         crash = getattr(sys, "last_value", None)
         self.finish("".join(traceback.format_exception_only(type(crash), crash)).strip() if crash else None, "failed" if crash else "finished")
 
@@ -100,9 +120,9 @@ class Run:
 
 
 def _plain(config):
-    """Accept a dict, an argparse Namespace, a dataclass, or anything else with attributes."""
-    if config is None or isinstance(config, dict):
-        return config
+    """Accept a dict, a Hydra config, an argparse Namespace, a dataclass, or anything else with attributes."""
+    if config is None or isinstance(config, Mapping):
+        return config and dict(config)
     return {k: v for k, v in (vars(config) if hasattr(config, "__dict__") else dict(config)).items() if not k.startswith("_")}
 
 
@@ -113,7 +133,9 @@ def init(name: str = None, *, wing: str = None, config=None, hypothesis: str = N
 
 def decide(question: str, chosen: str, over=(), why: str = None, wing: str = None, confidence: float = None) -> str:
     """Record a choice that is not part of any run."""
-    agent, room = _calling_room()
-    return store.put_decision(store.connect_or_outbox(), wing=wing or store.wing_for(os.getcwd()) or "Home", room=room, question=question, chosen=chosen,
-                              alternatives=[over] if isinstance(over, str) else list(over), why=why, confidence=confidence, origin="reported",
-                              decider=agent if agent != "script" else "you")
+    (agent, room), db, key = _calling_room(), store.connect_or_outbox(), store.new_id("d")
+    room, wing = room or "script:" + key, wing or store.wing_for(os.getcwd()) or "Home"
+    with store.writing(db):
+        store.open_room(db, room, wing=wing, agent=agent, title=question, cwd=os.getcwd())
+        return store.put_decision(db, id=key, wing=wing, room=room, question=question, chosen=chosen, alternatives=[over] if isinstance(over, str) else list(over),
+                                  why=why, confidence=confidence, origin="reported", decider=agent if agent != "script" else "you")

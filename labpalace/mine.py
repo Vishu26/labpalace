@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 from itertools import islice
 from pathlib import Path
@@ -23,7 +24,7 @@ BATCH = 1500  # lines per transaction, so a long import never blocks a running a
 
 def mine(db, only=None, path=None, progress=None) -> dict:
     """Returns {"read": transcripts with something new, "locked": transcripts we could not decompress}."""
-    counts = {"read": 0, "locked": 0}
+    counts = {"read": _collect_outboxes(db), "locked": 0}  # first, so that a command in a transcript finds the run it logged
     for name, reader in READERS.items():
         if only and name != only:
             continue
@@ -50,8 +51,6 @@ def mine(db, only=None, path=None, progress=None) -> dict:
                 counts["locked"] += 1
             except OSError:
                 continue
-    if not path:
-        counts["read"] += _collect_outboxes(db)
     return counts
 
 
@@ -59,12 +58,15 @@ def _collect_outboxes(db) -> int:
     """Bring in runs from scripts that were not allowed to write to the palace (see store.connect_or_outbox)."""
     found = 0
     for box in store.outboxes():
-        stamp = f"{box.stat().st_size}:{box.stat().st_mtime_ns}"
-        known = db.execute("SELECT stamp FROM sources WHERE path=?", (str(box),)).fetchone()
-        if not known or known["stamp"] != stamp:
-            store.merge(db, box)
-            _remember(db, box, stamp, 0, {})
-            found += 1
+        try:
+            stamp = f"{box.stat().st_size}:{box.stat().st_mtime_ns}"
+            known = db.execute("SELECT stamp FROM sources WHERE path=?", (str(box),)).fetchone()
+            if not known or known["stamp"] != stamp:
+                store.merge(db, box)
+                _remember(db, box, stamp, 0, {})
+                found += 1
+        except (OSError, sqlite3.Error):  # its script is just starting, or was cut off, or the file was tidied away: the rest can still be read
+            continue
     return found
 
 

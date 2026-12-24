@@ -30,7 +30,7 @@ HEADERS = {
 def _rows(db, sql, *args) -> list:
     out = []
     for row in db.execute(sql, args):
-        row = dict(row)
+        row = dict(zip(row.keys(), row))  # of two columns with one name, keep the last
         for field in ("alternatives", "evidence", "config", "metrics"):
             if field in row:
                 row[field] = json.loads(row[field]) if row[field] else None
@@ -40,14 +40,15 @@ def _rows(db, sql, *args) -> list:
 
 # A room is worth showing once someone asked for something in it, or something was logged.
 _ROOMS = """
-SELECT r.id, r.wing, r.agent, r.model, r.title, r.started, r.ended, r.branch,
-       (SELECT COUNT(*) FROM decisions d JOIN rooms o ON o.id = d.room WHERE COALESCE(o.parent, o.id) = r.id) AS decisions,
-       (SELECT COUNT(*) FROM runs x JOIN rooms o ON o.id = x.room WHERE COALESCE(o.parent, o.id) = r.id) AS runs,
+WITH chosen AS (SELECT COALESCE(o.parent, o.id) AS room, COUNT(*) AS n FROM decisions d JOIN rooms o ON o.id = d.room GROUP BY 1),
+     tried AS (SELECT COALESCE(o.parent, o.id) AS room, COUNT(*) AS n FROM runs x JOIN rooms o ON o.id = x.room GROUP BY 1)
+SELECT r.id, r.wing, r.agent, r.model, r.title, r.started, r.ended, r.branch, COALESCE(chosen.n, 0) AS decisions, COALESCE(tried.n, 0) AS runs,
        (SELECT COUNT(*) FROM events e WHERE e.room = r.id) AS events
-FROM rooms r WHERE r.parent IS NULL
+FROM rooms r LEFT JOIN chosen ON chosen.room = r.id LEFT JOIN tried ON tried.room = r.id WHERE r.parent IS NULL
 """
-_DECISIONS = "SELECT d.*, r.title AS room_title, r.agent, COALESCE(r.parent, r.id) AS room FROM decisions d LEFT JOIN rooms r ON r.id = d.room"
-_RUNS = "SELECT x.*, r.title AS room_title, r.agent, COALESCE(r.parent, r.id) AS room FROM runs x LEFT JOIN rooms r ON r.id = x.room"
+# What a helper did belongs to the session that sent it off.
+_DECISIONS = "SELECT d.*, r.title AS room_title, r.agent, COALESCE(r.parent, d.room) AS room FROM decisions d LEFT JOIN rooms r ON r.id = d.room"
+_RUNS = "SELECT x.*, r.title AS room_title, r.agent, COALESCE(r.parent, x.room) AS room FROM runs x LEFT JOIN rooms r ON r.id = x.room"
 
 
 def _runs(db, rest, *args) -> list:
@@ -62,6 +63,60 @@ def palace(db) -> dict:
             wings.setdefault(room["wing"] or "Home", []).append(room)
     return {"wings": [{"name": name, "rooms": rooms} for name, rooms in wings.items()], "sample": (store.home() / "sample").exists(),
             "decisions": _rows(db, _DECISIONS + " ORDER BY d.ts DESC LIMIT 12"), "runs": _with_sparks(db, _runs(db, " ORDER BY x.ts DESC LIMIT 8"))}
+
+
+# A session can be picked up again days later. Each stretch without a long silence is a sitting, and gets its own place in time.
+SILENCE = 2 * 3600
+_SEEN = """
+SELECT COALESCE(r.parent, r.id), e.ts, e.ts + COALESCE(e.seconds, 0) FROM rooms r JOIN events e ON e.room = r.id WHERE e.ts IS NOT NULL
+UNION ALL SELECT COALESCE(r.parent, r.id), d.ts, d.ts FROM decisions d JOIN rooms r ON r.id = d.room WHERE d.ts IS NOT NULL
+UNION ALL SELECT COALESCE(r.parent, r.id), x.ts, MAX(x.ts, COALESCE(x.ended, x.ts)) FROM runs x JOIN rooms r ON r.id = x.room WHERE x.ts IS NOT NULL
+UNION ALL SELECT id, started, started FROM rooms WHERE parent IS NULL AND started IS NOT NULL
+"""
+
+
+def _sittings(db) -> list:
+    """[room, started, ended] of every sitting, oldest first."""
+    seen, out = {}, []
+    for room, start, end in db.execute(_SEEN):
+        seen.setdefault(room, []).append((start, end))
+    for room, moments in seen.items():
+        moments.sort()
+        first = len(out)
+        for start, end in moments:
+            if len(out) == first or start - out[-1][2] > SILENCE:
+                out.append([room, start, end])
+            elif end > out[-1][2]:
+                out[-1][2] = end
+    return sorted(out, key=lambda sitting: sitting[1])
+
+
+def timeline(db) -> dict:
+    """Every sitting with what was decided and tried in it, oldest first."""
+    now, rooms, sittings, metrics = time.time(), {}, [], {}
+    for room in _rows(db, _ROOMS):
+        if room["events"] > 3 or room["decisions"] or room["runs"]:
+            rooms[room["id"]] = room, []
+    for id, started, ended in _sittings(db):
+        if id in rooms:
+            room, parts = rooms[id]
+            parts.append({"key": f"{id}:{len(parts)}", "id": id, "wing": room["wing"] or "Home", "agent": room["agent"], "title": room["title"],
+                          "started": started, "ended": ended, "live": now - ended < LIVE, "decisions": [], "runs": []})
+            sittings.append(parts[-1])
+
+    def put(kind, row, fields):
+        parts = rooms.get(row["room"], (None, []))[1]
+        if parts:
+            part = next((p for p in reversed(parts) if p["started"] <= (row["ts"] or 0)), parts[0])
+            part[kind].append({k: row[k] for k in fields})
+
+    for d in _rows(db, _DECISIONS + " ORDER BY d.ts"):
+        put("decisions", d, ("id", "ts", "question", "chosen", "alternatives", "why", "origin", "outcome", "outcome_note"))
+    for run in _runs(db, " ORDER BY x.ts"):
+        metrics.setdefault(run["wing"] or "Home", set()).update(run["metrics"] or {})
+        run["headline"] = headline(list(run["metrics"] or {}))
+        put("runs", run, ("id", "ts", "ended", "name", "kind", "status", "metrics", "headline", "hypothesis", "conclusion"))
+    return {"sittings": sittings, "metrics": {wing: headline(sorted(keys)) for wing, keys in metrics.items()}, "sample": (store.home() / "sample").exists()}
 
 
 def room(db, id) -> dict | None:
@@ -81,10 +136,20 @@ def room(db, id) -> dict | None:
             "runs": _with_sparks(db, _runs(db, f" WHERE x.room IN ({marks}) ORDER BY x.ts", *ids))}
 
 
+def _drawn(db, run) -> list:
+    """The metrics of a run that have enough points to draw."""
+    return [r["key"] for r in db.execute("SELECT key FROM points WHERE run=? GROUP BY key HAVING COUNT(*) > 1", (run,))]
+
+
+def sparks(db, ids) -> dict:
+    """One small curve for each run named, of its headline metric."""
+    return {id: curve(db, id, headline(keys), 60) for id in ids[:80] for keys in [_drawn(db, id)] if keys}
+
+
 def _with_sparks(db, runs) -> list:
     """Attach one small curve to each run, for drawing it in a frame: its headline metric."""
     for run in runs:
-        keys = [r["key"] for r in db.execute("SELECT key FROM points WHERE run=? GROUP BY key HAVING COUNT(*) > 1", (run["id"],))]
+        keys = _drawn(db, run["id"])
         run["headline"] = headline(keys or list(run["metrics"] or {}))
         run["spark"] = curve(db, run["id"], run["headline"], 60) if keys else None
     return runs
@@ -181,6 +246,16 @@ def serve(port: int = 4177, follow: bool = True):
         keyfile.write_text(secrets.token_urlsafe(18))
         keyfile.chmod(0o600)
     key, watcher, local = keyfile.read_text().strip(), Watcher(follow), threading.local()
+    answers, one_at_a_time = {}, threading.Lock()
+
+    def kept(name, work) -> bytes:
+        """Work an answer out once, and give the same one until something is written to the palace (or a minute passes, as what is in use now goes by the clock)."""
+        files = [store.home() / "palace.db", store.home() / "palace.db-wal"]
+        with one_at_a_time:
+            stamp = (time.time() // 60, *((f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.exists()))
+            if answers.get(name, (None,))[0] != stamp:
+                answers[name] = stamp, json.dumps(work(), ensure_ascii=False).encode()
+            return answers[name][1]
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -222,7 +297,7 @@ def serve(port: int = 4177, follow: bool = True):
             if not hasattr(local, "db"):
                 local.db = store.connect()
             db, (name, _, id), q = local.db, unquote(url.path[5:]).partition("/"), {k: v[0] for k, v in parse_qs(url.query).items()}
-            found = {"palace": lambda: palace(db), "room": lambda: room(db, id), "run": lambda: run(db, id), "runs": lambda: runs(db, q.get("wing")),
+            found = {"palace": lambda: kept("palace", lambda: palace(db)), "timeline": lambda: kept("timeline", lambda: timeline(db)), "sparks": lambda: sparks(db, q.get("ids", "").split(",")), "room": lambda: room(db, id), "run": lambda: run(db, id), "runs": lambda: runs(db, q.get("wing")),
                      "curves": lambda: curves(db, q.get("key", ""), q.get("ids", "").split(",")), "search": lambda: search(db, q.get("q", "")),
                      "decisions": lambda: _rows(db, _DECISIONS + " ORDER BY d.ts DESC"),
                      "event": lambda: next(iter(_rows(db, "SELECT * FROM events WHERE id=?", id)), None)}.get(name, lambda: None)()
@@ -256,6 +331,7 @@ def serve(port: int = 4177, follow: bool = True):
             watcher.viewers += 1
             seen, quiet = watcher.version, 0
             try:
+                self.wfile.write(b": hello\n\n")  # Safari and Firefox only count the line as open once something has come through it
                 while True:
                     if watcher.version != seen:
                         seen, quiet = watcher.version, 0

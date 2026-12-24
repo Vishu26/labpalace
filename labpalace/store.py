@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 KEEP = 24_000  # characters kept per field; anything longer stays in the agent's own transcript
@@ -81,7 +83,8 @@ def connect(path=None, journal="WAL") -> sqlite3.Connection:
 
 
 def _outbox_folder() -> Path:
-    return Path(tempfile.gettempdir() if os.name == "nt" else "/tmp") / f"labpalace-{getattr(os, 'getuid', lambda: 0)()}"
+    own = os.environ.get("LABPALACE_OUTBOX")  # so that a test never touches the real one
+    return Path(own) if own else Path(tempfile.gettempdir() if os.name == "nt" else "/tmp") / f"labpalace-{getattr(os, 'getuid', lambda: 0)()}"
 
 
 def connect_or_outbox() -> sqlite3.Connection:
@@ -112,14 +115,17 @@ def outboxes() -> list:
 
 
 def merge(db, path) -> dict:
-    """Bring another palace into this one: from a training machine, or an outbox. Safe to repeat."""
+    """Bring another palace into this one: from a training machine, or an outbox. Safe to repeat, and nothing learned here since is lost."""
     counts = {}
     db.execute("ATTACH DATABASE ? AS other", (str(path),))
     try:
         with writing(db):
             for table in ("rooms", "events", "decisions", "runs", "points"):
-                cols = ", ".join(row["name"] for row in db.execute(f"PRAGMA other.table_info({table})"))
-                counts[table] = db.execute(f"INSERT OR REPLACE INTO main.{table} ({cols}) SELECT {cols} FROM other.{table}").rowcount
+                cols = [row["name"] for row in db.execute(f"PRAGMA other.table_info({table})")]
+                # A room that was only opened never replaces one that was read from a transcript.
+                which = "source IS NOT NULL OR id NOT IN (SELECT id FROM main.rooms WHERE source IS NOT NULL)" if table == "rooms" else "true"
+                counts[table] = db.execute(f"INSERT INTO main.{table} ({', '.join(cols)}) SELECT {', '.join(cols)} FROM other.{table} WHERE {which} "
+                                           + ("ON CONFLICT (run, key, step) DO UPDATE SET value=excluded.value" if table == "points" else _fill(table, cols))).rowcount
             db.execute("INSERT OR REPLACE INTO main.search (rowid, ref, kind, room, text) SELECT rowid, ref, kind, room, text FROM other.search")
     finally:
         db.execute("DETACH DATABASE other")
@@ -183,19 +189,43 @@ def clean(text, keep: int = KEEP):
 # -- writing ------------------------------------------------------------------------------------
 
 
+def _simple(v, depth: int = 6):
+    """Settings and results can hold anything. Keep what JSON and a page can show, so that no odd value ever stops either."""
+    if hasattr(v, "item") and getattr(v, "ndim", 1) == 0:  # a number from numpy or torch
+        v = v.item()
+    if isinstance(v, Mapping) and depth:
+        return {str(k): _simple(x, depth - 1) for k, x in v.items()}
+    if isinstance(v, Sequence) and not isinstance(v, (str, bytes)) and depth:
+        return [_simple(x, depth - 1) for x in list(v)[:100]] + ([f"and {len(v) - 100:,} more"] if len(v) > 100 else [])
+    if v is None or isinstance(v, (bool, int)) or isinstance(v, float) and math.isfinite(v):
+        return v
+    return clean(v, 4000)  # also "nan" and "inf", which JSON has no number for
+
+
 def _value(v):
     if isinstance(v, (dict, list, tuple)):
-        return clean(json.dumps(v, ensure_ascii=False, default=str), 200_000)
+        text = json.dumps(_simple(v), ensure_ascii=False)
+        return clean(text, len(text))  # again, now that a value stands next to its name
     return clean(v) if isinstance(v, str) else v
+
+
+def _fill(table: str, cols) -> str:
+    return "ON CONFLICT (id) DO UPDATE SET " + ", ".join(f"{c}=COALESCE(excluded.{c}, {table}.{c})" for c in cols if c != "id")
 
 
 def put(db, table: str, row: dict) -> None:
     """Insert, or fill in an existing row. A None never erases something already known."""
     row = {k: _value(v) for k, v in row.items()}
-    cols = ", ".join(row)
-    fill = ", ".join(f"{c}=COALESCE(excluded.{c}, {table}.{c})" for c in row if c != "id")
-    db.execute(f"INSERT INTO {table} ({cols}) VALUES ({', '.join('?' * len(row))}) "
-               f"ON CONFLICT (id) DO UPDATE SET {fill}", list(row.values()))
+    db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) {_fill(table, row)}", list(row.values()))
+
+
+def open_room(db, id: str, **about) -> None:
+    """Give a session its place before its transcript is read, or when it never will be. The transcript replaces all of this."""
+    now, old = time.time(), db.execute("SELECT source FROM rooms WHERE id=?", (id,)).fetchone()
+    if not old:
+        put(db, "rooms", {"id": id, "started": now, "ended": now, **about})
+    elif not old["source"]:  # it lasts until we last heard from it
+        put(db, "rooms", {"id": id, "ended": now})
 
 
 def index(db, ref: str, kind: str, room, *text) -> None:
@@ -242,9 +272,9 @@ def state_of(run) -> str:
 
 
 def put_points(db, run: str, points) -> None:
-    """points: iterable of (key, step, value)."""
+    """points: iterable of (key, step, value). A curve leaves out what cannot be drawn, such as a loss of nan."""
     db.executemany("INSERT OR REPLACE INTO points (run, key, step, value) VALUES (?,?,?,?)",
-                   [(run, k, float(s), float(v)) for k, s, v in points])
+                   [(run, k, float(s), float(v)) for k, s, v in points if math.isfinite(v)])
 
 
 # -- which project is this? ---------------------------------------------------------------------

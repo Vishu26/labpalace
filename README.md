@@ -1,10 +1,10 @@
 # LabPalace
 
-A memory palace for machine learning work. Every coding session with Claude, ChatGPT or Gemini becomes a window. Inside are the decisions it made, what it turned down and why, and the experiments it ran.
+**MLOps for your AI agents.** Every experiment and decision Claude, ChatGPT and Gemini make, logged on a timeline you can explore and present.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png">
-  <img src="docs/home.png" alt="A white palace at sunset. Each tower is a project and each coloured window is a session with an agent.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/timeline-dark.png">
+  <img src="docs/timeline.png" alt="A timeline drawn as hills at sunset. Each ridge is a project, and a small white palace stands wherever an agent worked on it. The dates run along the bottom.">
 </picture>
 
 It all stays on your computer, in one SQLite file. There is no account, and nothing to install besides Python 3.9 or newer.
@@ -15,12 +15,12 @@ From this folder:
 
 ```bash
 pip install .
-labpalace demo       # look around a palace filled with sample data
-labpalace            # read your own sessions and open your palace
+labpalace demo       # look around with sample data
+labpalace            # read your own sessions and open your timeline
 labpalace connect    # record new sessions as they happen
 ```
 
-`labpalace` reads the transcripts your agents already keep on this computer, so your palace opens with whatever history is there.
+`labpalace` reads the transcripts your agents already keep on this computer, so your timeline opens with whatever history is there.
 
 `labpalace connect` adds a plugin to every agent it finds. Agents can then log decisions and experiments in their own words, look up old ones, and start each session knowing what the project has already settled. Add `--dry-run` to see what it would do, or `--remove` to undo it. Run it again after upgrading LabPalace.
 
@@ -32,9 +32,32 @@ labpalace connect    # record new sessions as they happen
 
 Chats on the claude.ai, chatgpt.com and gemini.google.com websites leave no transcript on your computer, so they cannot be recorded.
 
-## What it keeps
+## Explore the timeline
 
-![One session. An open door for each decision with the rejected options as shut doors beside it, and a framed curve for each experiment.](docs/session.png)
+Time runs from left to right. Each ridge of hills is a project, and a palace stands on it wherever an agent worked. The shape and colour of its window say which agent it was. The stronger the colour, the more was decided there, and a balcony means experiments were run.
+
+- **Click a date** to zoom in to that month, week, day or hour. Your browser's Back button zooms out again.
+- **Click a palace** to walk up to that session, then its title to open the full record.
+- **Zoom** with the + and − buttons or keys, by pinching, or with Command or Ctrl and the scroll wheel. Drag to move.
+- **Hide projects** under *Projects*. Below the hills is the same stretch of time in words.
+
+Up close, the walls open. An open door is what was chosen, and the shut doors beside it are what was turned down. A framed curve is an experiment, and each floor tile is one tool call.
+
+![One day up close: a hall with an open door for each decision, shut doors for the rejected options, and a framed curve for each experiment.](docs/day.png)
+
+## Show it in a meeting
+
+Open a day or a week and press **Present**. There are no slides to make.
+
+![An update on one project: its best result against the one before, each experiment as a dot on one scale, and the decision with what was turned down and why.](docs/update.png)
+
+It opens with one line for each project: its best result and its main decision. Then each project gets a screen of its own, and the last screen lists what is still running, what failed or diverged, and which decisions turned out mixed.
+
+- **Next**: click, Space or →. **Back**: ←. **Full screen**: F. **End**: Esc.
+- **Leave something out**: point at it and press *Leave out*, or hide the whole project under *Projects*. It stays out until you put it back.
+- Your prompts and session titles are never shown.
+
+## What it keeps
 
 **Decisions**: the question, what was chosen, what was turned down, why, the experiments behind it, and how it turned out. They come from four places:
 
@@ -65,20 +88,12 @@ When an agent runs the script, the experiment joins that session by itself. When
 
 ![Experiments in one project: their curves, how settings led to results, and a table to sort.](docs/compare.png)
 
-## Reading the palace
-
-- **A tower** is a project. The more sessions, the taller it grows.
-- **A window** is a session. Its shape and colour say which agent it was. The stronger the colour, the more was decided there, and a balcony means experiments were run.
-- **An open door** is what was chosen. The shut doors beside it are what was turned down.
-- **A framed curve** is an experiment.
-- **A floor tile** is one tool call.
-
 ## Commands
 
 | | |
 |---|---|
-| `labpalace` | Read new sessions and open the palace |
-| `labpalace demo` | Open a palace filled with sample data |
+| `labpalace` | Read new sessions and open the timeline |
+| `labpalace demo` | Look around with sample data |
 | `labpalace connect` | Set up live recording in your agents |
 | `labpalace mine` | Read new sessions without opening anything |
 | `labpalace recall "learning rate"` | Search past decisions and experiments from the terminal |
@@ -100,7 +115,7 @@ When an agent runs the script, the experiment joins that session by itself. When
 python -m unittest
 ```
 
-Tested on a Mac with Python 3.9 to 3.15. It has not been tried on Linux or Windows yet.
+Tested on a Mac with Python 3.9 to 3.15, and in Chromium, Firefox and WebKit, the engine behind Safari. It has not been tried on Linux or Windows yet.
 
 This repository is also a plugin marketplace, so anyone with access to it can add the plugin without pip:
 
@@ -113,6 +128,6 @@ The `labpalace/` folder is both the Python package and the plugin, so there is o
 
 ## Credits
 
-The idea of keeping memories in a palace of wings and rooms comes from [MemPalace](https://github.com/MemPalace/mempalace). The site uses [Preact](https://preactjs.com), [htm](https://github.com/developit/htm), and the Kalnia and Commissioner typefaces, all included with their licences.
+The idea of keeping memories in a palace of wings and rooms comes from [MemPalace](https://github.com/MemPalace/mempalace). The site uses [Preact](https://preactjs.com), [htm](https://github.com/developit/htm), and the Kalnia, Commissioner and Bodoni Moda typefaces, all included with their licences.
 
 MIT licensed.

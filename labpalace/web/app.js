@@ -1,13 +1,15 @@
 import { html, render, useEffect, useMemo, useState } from './vendor/preact-htm.js';
-import { AGENTS, By, Decision, Mark, count, lowerWins, nice, num, plain, saveOutcome, span, useData, when } from './parts.js';
+import { AGENTS, By, Decision, Mark, When, count, diverged, lowerWins, nice, num, plain, saveOutcome, span, useData, when } from './parts.js';
 import { Curves, Paths } from './chart.js';
 import { Palace } from './palace.js';
 import { Corridor, Room, RunCard } from './room.js';
+import { Timeline } from './timeline.js';
+import { Present } from './present.js';
 
 const wingUrl = (name) => `/wing/${encodeURIComponent(name)}`;
 const total = (wings, key) => wings.reduce((sum, w) => sum + w.rooms.reduce((s, r) => s + (key ? r[key] : 1), 0), 0);
 
-function Home({ version }) {
+function Projects({ version }) {
   const data = useData('/api/palace', version);
   if (!data) return null;
   if (!data.wings.length) return html`<main class="page empty"><h1>Your palace has no rooms yet</h1><p>Work with Claude, ChatGPT or Gemini as you normally do. Each session becomes a window here, with its decisions and experiments inside.</p>
@@ -35,10 +37,10 @@ function Wing({ name, version, bump }) {
   const palace = useData('/api/palace', version), decisions = useData('/api/decisions', version), found = useData(`/api/runs?wing=${encodeURIComponent(name)}`, version), [all, setAll] = useState(false);
   const bays = useMemo(() => {
     const wing = palace && decisions && found && palace.wings && palace.wings.find((w) => w.name === name), sign = found && lowerWins(found.headline) ? -1 : 1;
-    const worth = (r) => (r.status === 'failed' || !r.metrics || r.metrics[found.headline] == null ? -Infinity : sign * r.metrics[found.headline]);
+    const worth = (r) => (r.status !== 'failed' && r.metrics && typeof r.metrics[found.headline] === 'number' ? sign * r.metrics[found.headline] : -Infinity); // a loss that became "nan" is never the best
     return wing ? wing.rooms.map((room) => {
       const runs = found.runs.filter((r) => r.room === room.id), best = runs.length && runs.reduce((m, r) => (worth(r) > worth(m) ? r : m));
-      const things = [...decisions.filter((d) => d.room === room.id).map((d) => ({ d, ts: d.ts })), ...(best ? [{ r: best, ts: best.ts, of: runs.length }] : [])].sort((a, b) => a.ts - b.ts);
+      const things = [...decisions.filter((d) => d.room === room.id).map((d) => ({ d, ts: d.ts })), ...(best ? [{ r: best, ts: best.ts, of: worth(best) > -Infinity ? runs.length : 1 }] : [])].sort((a, b) => a.ts - b.ts);
       return { title: room.title, href: `/room/${encodeURIComponent(room.id)}`, agent: room.agent, when: when(room.started), things };
     }).filter((b) => b.things.length) : [];
   }, [palace, decisions, found]);
@@ -66,7 +68,7 @@ function Compare({ data, version }) {
   }, [runs]);
   const value = (r, k) => (k === 'name' ? r.name : k === 'when' ? r.ts : k in (r.metrics || {}) && names.includes(k) ? r.metrics[k] : (r.config || {})[k]);
   const order = sort || { key, up: low }, shown = [...runs].sort((a, b) => {
-    const [x, y] = [value(a, order.key), value(b, order.key)];
+    const [x, y] = [a, b].map((r) => value(r, order.key)).map((v) => (diverged(v) ? null : v)); // what has no value comes last either way
     return x == null ? 1 : y == null ? -1 : (order.up ? 1 : -1) * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y)));
   });
   const scored = runs.filter((r) => typeof (r.metrics || {})[key] === 'number' && r.status !== 'failed'), best = scored.length ? scored.reduce((m, r) => ((low ? r.metrics[key] < m.metrics[key] : r.metrics[key] > m.metrics[key]) ? r : m)) : null;
@@ -98,7 +100,7 @@ function Run({ id, version, bump }) {
   if (!data) return null;
   if (data.error) return html`<main class="page"><h1>This experiment is not here</h1><p>Go back to <a href="/experiments">all experiments</a>.</p></main>`;
   const { run: r, curves } = data, agent = r.agent || 'script', keys = Object.keys(curves).sort((a, b) => /^train|loss/.test(a) - /^train|loss/.test(b)), alone = Object.entries(r.metrics || {}).filter(([k]) => !curves[k]);
-  return html`<header class="hall"><div class="page"><h1>${r.name}</h1><p class="meta"><a href=${wingUrl(r.wing)}>${r.wing}</a><${By} agent=${agent} /><time>${when(r.ts)}</time>${r.ended && html`<span>${span(r.ended - r.ts)}</span>`}<span class="status ${r.status}">${r.status}</span>
+  return html`<header class="hall"><div class="page"><h1>${r.name}</h1><p class="meta"><a href=${wingUrl(r.wing)}>${r.wing}</a><${By} agent=${agent} /><${When} ts=${r.ts} />${r.ended && html`<span>${span(r.ended - r.ts)}</span>`}<span class="status ${r.status}">${r.status}</span>
       ${r.room_title && html`<a href="/room/${encodeURIComponent(r.room)}#${r.id}">Go to the session</a>`}</p></div></header>
     <main class="page">
       ${(r.hypothesis || r.conclusion) && html`<dl class="claim">${r.hypothesis && html`<div><dt>Expected</dt><dd>${r.hypothesis}</dd></div>`}${r.conclusion && html`<div><dt>Showed</dt><dd>${r.conclusion}</dd></div>`}</dl>`}
@@ -153,7 +155,7 @@ function App() {
       go(href);
     };
     const moved = () => { clearTimeout(saving); saving = setTimeout(savePlace, 200); };
-    const back = () => { clearTimeout(saving); setUrl(new URL(location.href)); if (history.state) returnTo(history.state.y); else if (!location.hash) scrollTo(0, 0); }, keys = (e) => { if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))) { e.preventDefault(); document.getElementById('search').focus(); } };
+    const back = () => { clearTimeout(saving); setUrl(new URL(location.href)); if (history.state) returnTo(history.state.y); else if (!location.hash) scrollTo(0, 0); }, keys = (e) => { if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))) { e.preventDefault(); const box = document.getElementById('search'); if (box) box.focus(); } };
     // Listen for changes only while someone is looking: a browser allows six open connections here, across all its tabs.
     let news, retry, missed = false;
     const listen = () => {
@@ -170,15 +172,16 @@ function App() {
     return () => { clearTimeout(retry); news.close(); document.removeEventListener('visibilitychange', listen); document.removeEventListener('click', click); removeEventListener('popstate', back); removeEventListener('keydown', keys); removeEventListener('scroll', moved); };
   }, []);
   const [, page, ...rest] = url.pathname.split('/'), id = decodeURIComponent(rest.join('/')), shared = { version, bump, go, query: url.searchParams };
-  const title = { experiments: 'Experiments', decisions: 'Decisions', search: 'Search', wing: id }[page];
+  const title = { projects: 'Projects', experiments: 'Experiments', decisions: 'Decisions', search: 'Search', present: 'Update', wing: id }[page];
   useEffect(() => { document.title = title ? `${title} · LabPalace` : 'LabPalace'; }, [title]);
   const here = (name) => (page === name ? 'page' : null);
-  return html`<nav class="top"><a class="logo" href="/">LabPalace</a><a href="/" aria-current=${here('')}>Palace</a><a href="/experiments" aria-current=${here('experiments')}>Experiments</a><a href="/decisions" aria-current=${here('decisions')}>Decisions</a>
-      <form role="search" onSubmit=${(e) => { e.preventDefault(); go(`/search?q=${encodeURIComponent(e.target.q.value)}`); }}><input id="search" name="q" type="search" placeholder="Search everything" aria-label="Search everything" value=${page === 'search' ? url.searchParams.get('q') : ''} /></form></nav>
-    <p class="sample" role="status" hidden=${!stopped}>LabPalace has stopped. Start it again with <code>labpalace</code> and this page carries on.</p>
+  if (page === 'present') return html`<${Present} ...${shared} />`;
+  return html`<p class="sample" role="status" hidden=${!stopped}>LabPalace has stopped. Start it again with <code>labpalace</code> and this page carries on.</p>
     <p class="sample" hidden=${stopped || !(sample && sample.sample)}>Sample data, to show what a palace looks like. Run <code>labpalace</code> to open your own.</p>
+    <nav class="top"><a class="logo" href="/">LabPalace</a><a href="/" aria-current=${here('')}>Timeline</a><a href="/projects" aria-current=${here('projects')}>Projects</a><a href="/experiments" aria-current=${here('experiments')}>Experiments</a><a href="/decisions" aria-current=${here('decisions')}>Decisions</a>
+      <form role="search" onSubmit=${(e) => { e.preventDefault(); go(`/search?q=${encodeURIComponent(e.target.q.value)}`); }}><input id="search" name="q" type="search" placeholder="Search everything" aria-label="Search everything" value=${page === 'search' ? url.searchParams.get('q') : ''} /></form></nav>
     <div class="view">${page === 'room' ? html`<${Room} key=${id} id=${id} ...${shared} />` : page === 'wing' ? html`<${Wing} key=${id} name=${id} ...${shared} />` : page === 'run' ? html`<${Run} key=${id} id=${id} ...${shared} />`
-    : page === 'experiments' ? html`<${Experiments} ...${shared} />` : page === 'decisions' ? html`<${Decisions} ...${shared} />` : page === 'search' ? html`<${Search} ...${shared} />` : html`<${Home} ...${shared} />`}</div>`;
+    : page === 'experiments' ? html`<${Experiments} ...${shared} />` : page === 'decisions' ? html`<${Decisions} ...${shared} />` : page === 'search' ? html`<${Search} ...${shared} />` : page === 'projects' ? html`<${Projects} ...${shared} />` : html`<${Timeline} ...${shared} />`}</div>`;
 }
 
 render(html`<${App} />`, document.body);

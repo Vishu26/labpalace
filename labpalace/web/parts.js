@@ -1,5 +1,6 @@
 // Small pieces every page shares: window shapes, the door strip, text, dates, and fetching.
-import { html, useEffect, useState } from './vendor/preact-htm.js';
+import { html, useEffect, useLayoutEffect, useState } from './vendor/preact-htm.js';
+import { onDay, write } from './dates.js';
 
 export const AGENTS = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', script: 'Scripts' };
 
@@ -42,14 +43,28 @@ export function useData(path, version) {
   return state.path === path ? state.data : kept.get(path) || null; // keep showing old data while the same page refreshes, never another page's
 }
 
+const bounds = (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; };
+
+// Measures an element at once and again whenever its size changes, and tells what is new.
+export function useSize(ref, tell, measure = bounds) {
+  useLayoutEffect(() => {
+    let last, frame;
+    const look = () => { const now = ref.current && measure(ref.current); if (now != null && String(now) !== last) { last = String(now); tell(now); } };
+    const watch = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(look); }); // in the next frame: browsers complain when a page changes while they are measuring it
+    look();
+    if (ref.current) watch.observe(ref.current);
+    return () => { watch.disconnect(); cancelAnimationFrame(frame); };
+  }, []);
+}
+
 const DAY = 86400;
 export const when = (ts) => {
   if (!ts) return '';
   const date = new Date(ts * 1000), ago = Date.now() / 1000 - ts;
   if (ago < 90) return 'just now';
   if (ago < 3600) return `${Math.round(ago / 60)} min ago`;
-  if (ago < DAY && date.getDate() === new Date().getDate()) return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return date.toLocaleDateString([], { day: 'numeric', month: 'short', ...(date.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
+  if (ago < DAY && date.getDate() === new Date().getDate()) return write('time', ts);
+  return write(date.getFullYear() === new Date().getFullYear() ? 'short' : 'shortYear', ts);
 };
 export const span = (s) => (s == null ? '' : s < 1 ? 'under 1 s' : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 2 * DAY ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / DAY)} days`);
 export const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -60,6 +75,7 @@ export const num = (v) => {
   return a >= 1000 ? Math.round(v).toLocaleString() : a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : String(a >= 0.0001 ? Number(v.toPrecision(3)) : Number(v.toPrecision(3)).toExponential());
 };
 export const nice = (key) => String(key).replace(/_/g, ' ');
+export const diverged = (v) => /^[+-]?(nan|inf(inity)?)$/i.test(v); // such a result is stored as a word, as JSON has no number for it
 export const lowerWins = (key) => /loss|err|rmse|mae|mse|mape|wape|nll|perplex|ppl|\bwer\b|\bcer\b|fid|latency|brier|ece|failed/i.test(key || '');
 
 // Agents write in Markdown. Draw the common parts as elements; everything stays text, so nothing in a transcript can run.
@@ -85,10 +101,13 @@ export const Prose = ({ text }) => {
   return html`<div class="prose">${blocks}</div>`;
 };
 
+// A date you can click, to see that day on the timeline.
+export const When = ({ ts }) => ts && html`<a class="on" href=${onDay(ts)}><time>${when(ts)}</time></a>`;
+
 // Where a decision came from, when the agent did not log it itself.
 const ORIGIN = { asked: 'picked by you', plan: 'from a plan', noticed: 'noticed in what it said' };
 
-// `place` says how much of where it happened to show: true, 'agent' (already on the project's page) or false (already in the room).
+// `place` says how much of where it happened to show: true, 'agent' (on the project's page), 'day' (under its session and date) or false (in the room itself).
 export const Decision = ({ d, place = true, onOutcome }) => {
   const over = d.alternatives || [], agent = d.agent || (d.decider === 'you' ? 'script' : d.decider);
   return html`<article class="decision ${d.outcome || ''}" id=${d.id}>
@@ -98,7 +117,7 @@ export const Decision = ({ d, place = true, onOutcome }) => {
       <h3>${place && d.room ? html`<a href="/room/${encodeURIComponent(d.room)}#${d.id}">${inline(d.chosen)}</a>` : inline(d.chosen)}</h3>
       ${over.length > 0 && html`<p class="over"><span>over</span> ${over.map((a, i) => html`${i > 0 && ', '}<s>${plain(a)}</s>`)}</p>`}
       ${d.why && html`<p class="why">${inline(d.why)}</p>`}
-      <p class="meta">${place === true && html`<a href="/wing/${encodeURIComponent(d.wing)}">${d.wing}</a>`}${place && html`<${By} agent=${agent} />`}<time>${when(d.ts)}</time>${ORIGIN[d.origin] && html`<span>${ORIGIN[d.origin]}</span>`}
+      <p class="meta">${place === true && html`<a href="/wing/${encodeURIComponent(d.wing)}">${d.wing}</a>`}${(place === true || place === 'agent') && html`<${By} agent=${agent} />`}${place === 'day' ? html`<time>${write('time', d.ts)}</time>` : html`<${When} ts=${d.ts} />`}${ORIGIN[d.origin] && html`<span>${ORIGIN[d.origin]}</span>`}
         ${onOutcome && html`<label>Outcome <select id="outcome-${d.id}" value=${d.outcome || ''} onChange=${(e) => onOutcome(d.id, e.target.value)}>
           <option value="">Not known yet</option><option value="held">Held up</option><option value="mixed">Mixed</option><option value="reversed">Reversed</option></select></label>`}</p>
       ${d.outcome_note && html`<p class="note">${d.outcome_note}</p>`}

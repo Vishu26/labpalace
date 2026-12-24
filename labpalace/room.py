@@ -109,9 +109,8 @@ class Room:
         for table in ("decisions", "runs"):
             self.db.execute(f"UPDATE {table} SET wing=? WHERE wing IS NOT ? AND room IN (SELECT id FROM rooms WHERE id=? OR parent=?)", (wing, wing, self.id, self.id))
         self.db.execute("UPDATE rooms SET wing=? WHERE parent=? AND wing IS NOT ?", (wing, self.id, wing))
-        # A decision logged before we knew its session waited in a stand-in room. Tidy those away once emptied.
-        self.db.execute("DELETE FROM rooms WHERE id LIKE 'waiting:%' AND NOT EXISTS (SELECT 1 FROM decisions WHERE room=rooms.id) "
-                        "AND NOT EXISTS (SELECT 1 FROM runs WHERE room=rooms.id)")
+        # What was logged before we knew its session waited in a room of its own. Tidy those away once emptied.
+        self.db.execute("DELETE FROM rooms WHERE source IS NULL AND " + " AND ".join(f"NOT EXISTS (SELECT 1 FROM {table} WHERE room=rooms.id)" for table in ("events", "decisions", "runs")))
 
     # -- helpers --
 
@@ -137,6 +136,7 @@ class Room:
             if logged:
                 for run in logged:
                     self.db.execute("UPDATE runs SET room=?, event=? WHERE id=?", (self.id, event, run["id"]))
+                    self.db.execute("UPDATE decisions SET room=? WHERE room=?", (self.id, "script:" + run["id"]))  # what it decided comes along
                 return
         found = experiment_in(command, output, ok)
         if found:

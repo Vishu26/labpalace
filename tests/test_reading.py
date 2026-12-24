@@ -18,7 +18,7 @@ class Palace(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.user = Path(self.folder.name).resolve()
-        self.patch = mock.patch.dict(os.environ, {"HOME": str(self.user), "LABPALACE_HOME": str(self.user / "palace")})
+        self.patch = mock.patch.dict(os.environ, {"HOME": str(self.user), "LABPALACE_HOME": str(self.user / "palace"), "LABPALACE_OUTBOX": str(self.user / "outbox")})
         self.patch.start()
         for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_PROJECT_DIR"):
             os.environ.pop(name, None)

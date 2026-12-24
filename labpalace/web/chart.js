@@ -1,14 +1,10 @@
 // Charts. Colour always means the agent, here as everywhere else on the site; runs are told apart by name, on hover and in the table.
-import { html, useLayoutEffect, useRef, useState } from './vendor/preact-htm.js';
-import { Mark, lowerWins, nice, num } from './parts.js';
+import { html, useRef, useState } from './vendor/preact-htm.js';
+import { Mark, lowerWins, nice, num, useSize } from './parts.js';
 
 export function useWidth(ref) {
   const [width, set] = useState(0);
-  useLayoutEffect(() => {
-    const watch = new ResizeObserver(() => ref.current && set(Math.round(ref.current.clientWidth)));
-    watch.observe(ref.current);
-    return () => watch.disconnect();
-  }, []);
+  useSize(ref, set, (e) => e.clientWidth);
   return width;
 }
 
@@ -34,10 +30,10 @@ export const Spark = ({ points, agent, width = 120, height = 56 }) => {
 // One metric, many runs. `lit` is the run being looked at, shared with the table beside it.
 export function Curves({ series, metric, lit, onLight, best, height = 340 }) {
   const ref = useRef(), width = useWidth(ref), [at, setAt] = useState(null);
-  const finished = series.filter((s) => !s.failed), wide = width > 560, clip = `plot-${metric.replace(/\W/g, '-')}`;
+  const finished = series.filter((s) => !s.failed), wide = width > 560, named = wide && series.length > 1, clip = `plot-${metric.replace(/\W/g, '-')}`;
   const all = (finished.length ? finished : series).flatMap((s) => s.points); // a run that blew up must not flatten the rest
-  if (!all.length) return null;
-  const top = 14, bottom = 30, left = 48, right = wide ? 172 : 16;
+  if (!all.length) return html`<div ref=${ref} />`; // keeps its place, and its width, for when numbers arrive
+  const top = 14, bottom = 30, left = 48, right = named ? 172 : 16;
   const [a, b, c, d] = [Math.min(...all.map((p) => p[0])), Math.max(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[1]))];
   const pad = (d - c) * 0.05 || 0.5, x = (v) => left + ((v - a) / (b - a || 1)) * (width - left - right), y = (v) => height - bottom - ((v - c + pad) / (d - c + 2 * pad)) * (height - top - bottom);
   const marked = series.find((s) => s.id === (lit || best)), end = marked && marked.points[marked.points.length - 1];
@@ -50,7 +46,7 @@ export function Curves({ series, metric, lit, onLight, best, height = 340 }) {
     const others = rows.filter((r) => r !== near && r.point[0] === near.point[0]).sort((p, q) => (lowerWins(metric) ? 1 : -1) * (p.point[1] - q.point[1]));
     setAt({ step: near.point[0], rows: [near, ...others.slice(0, 6)], more: others.length - 6 });
   };
-  return html`<div class="chart" ref=${ref} onPointerMove=${move} onPointerLeave=${() => { setAt(null); onLight && onLight(null); }}>
+  return html`<div class="chart" style=${{ minHeight: `${height}px` }} ref=${ref} onPointerMove=${move} onPointerLeave=${() => { setAt(null); onLight && onLight(null); }}>
     ${width > 0 && html`<svg width=${width} height=${height} role="img" aria-label="${nice(metric)} by step for ${series.length} experiments. The table below has the same numbers.">
       ${ticks(c - pad, d + pad, 5).map((v) => html`<g class="grid"><path d="M${left} ${y(v)}H${width - right}" /><text x=${left - 8} y=${y(v) + 4} text-anchor="end">${mark(v)}</text></g>`)}
       <clipPath id=${clip}><rect x=${left} y=${top} width=${width - left - right + 1} height=${height - top - bottom} /></clipPath><text class="tick" x=${left - 8} y=${height - 9} text-anchor="end">step</text>
@@ -58,7 +54,7 @@ export function Curves({ series, metric, lit, onLight, best, height = 340 }) {
       ${at && html`<path class="cross" d="M${x(at.step)} ${top}V${height - bottom}" />`}
       <g clip-path="url(#${clip})">${[...series].sort((p, q) => (p === marked) - (q === marked)).map((s) => html`<path key=${s.id} class="curve ${s.agent} ${s === marked ? 'lit' : marked && series.length > 1 ? 'quiet' : ''}" d=${line(s.points, x, y)} />`)}</g>
       ${end && !marked.failed && html`<circle class="end ${marked.agent}" cx=${x(end[0])} cy=${y(end[1])} r="5" />`}
-      ${end && wide && html`<text class="label" x=${x(end[0]) + 11} y=${Math.max(top + 12, y(end[1]) - 2)}>${marked.name.length > 24 ? marked.name.slice(0, 23) + '…' : marked.name}<tspan x=${x(end[0]) + 11} dy="16">${num(end[1])}${!lit && best && series.length > 1 ? ', the best' : ''}</tspan></text>`}
+      ${end && named && html`<text class="label" x=${x(end[0]) + 11} y=${Math.max(top + 12, y(end[1]) - 2)}>${marked.name.length > 24 ? marked.name.slice(0, 23) + '…' : marked.name}<tspan x=${x(end[0]) + 11} dy="16">${num(end[1])}${!lit && best && series.length > 1 ? ', the best' : ''}</tspan></text>`}
     </svg>`}
     ${at && html`<div class="tip ${x(at.step) > width / 2 ? 'before' : ''}" style=${{ left: `${x(at.step)}px`, top: `${top}px` }}><span>Step ${num(at.step)}</span>
       ${at.rows.map((r, i) => html`<span class=${i ? '' : 'near'}><${Mark} agent=${r.agent} size="13" /><b>${num(r.point[1])}</b> ${r.name}</span>`)}${at.more > 0 && html`<span>and ${at.more} more</span>`}</div>`}
